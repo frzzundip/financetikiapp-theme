@@ -1,0 +1,418 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Profil internal karyawan dan admin TIKI tanpa data PII sensitif.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "karyawan"]
+        },
+        "branch": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "department": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "avatarUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "role", "branch", "department", "isActive", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Informasi pribadi pengguna (PII) yang terisolasi dari koleksi publik.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Daftar otoritatif pengguna dengan hak akses Admin.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "grantedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "grantedBy", "createdAt"]
+    },
+    "FinanceMenu": {
+      "title": "FinanceMenu",
+      "description": "Menu rekapitulasi keuangan dinamis yang dapat ditambah, diubah, atau diurutkan oleh Admin.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "slug": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60,
+          "pattern": "^[a-z0-9\\-]+$"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 220
+        },
+        "type": {
+          "type": "string",
+          "enum": ["pemasukan", "pengeluaran", "keduanya"]
+        },
+        "icon": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "color": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "maxLength": 7
+        },
+        "order": {
+          "type": "number"
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "includeInDashboard": {
+          "type": "boolean"
+        },
+        "categories": {
+          "type": "array",
+          "description": "Daftar kategori transaksi untuk menu ini (maksimal 25 item)."
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "name", "slug", "description", "type", "icon", "color", "order", "isActive", "includeInDashboard", "categories", "createdBy", "createdAt", "updatedAt"]
+    },
+    "FinancialTransaction": {
+      "title": "FinancialTransaction",
+      "description": "Catatan transaksi keuangan pemasukan atau pengeluaran yang otomatis terhubung ke dashboard tahunan.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "menuId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["pemasukan", "pengeluaran"]
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "maxLength": 10
+        },
+        "year": {
+          "type": "number"
+        },
+        "month": {
+          "type": "number"
+        },
+        "referenceNo": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "description": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 240
+        },
+        "amount": {
+          "type": "number"
+        },
+        "branch": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["Transfer Bank", "Tunai / Kas", "QRIS", "Giro / Cek", "Tempo Korporat"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["tercatat", "terverifikasi", "pending"]
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "companyId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "resi": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "recipient": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "destination": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "serviceType": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "weightKg": {
+          "type": "number"
+        },
+        "pcs": {
+          "type": "number"
+        },
+        "grossCost": {
+          "type": "number"
+        },
+        "disc5": {
+          "type": "number"
+        },
+        "disc10": {
+          "type": "number"
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "menuId", "type", "date", "year", "month", "referenceNo", "category", "description", "amount", "branch", "paymentMethod", "status", "notes", "createdBy", "createdByName", "createdAt", "updatedAt"]
+    },
+    "CorporateCompany": {
+      "title": "CorporateCompany",
+      "description": "Daftar perusahaan corporate terdaftar beserta identitas tagihan dan diskon default.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "customerId": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "province": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "contractNo": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "defaultDiscRate": {
+          "type": "string",
+          "enum": ["none", "5", "10"]
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "name", "customerId", "address", "province", "phone", "contractNo", "defaultDiscRate", "createdBy", "createdAt", "updatedAt"]
+    },
+    "AppConfig": {
+      "title": "AppConfig",
+      "description": "Konfigurasi aplikasi dan penanda inisialisasi data awal.",
+      "type": "object",
+      "properties": {
+        "companyName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "seededMenus": {
+          "type": "boolean"
+        },
+        "seededDemoData": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["companyName", "seededMenus", "seededDemoData", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Profil pengguna non-PII untuk manajemen role Admin dan Karyawan."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Data PII (email) pengguna yang terisolasi."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Koleksi otoritatif ID Admin yang tidak dapat dipalsukan dari sisi klien."
+    },
+    "/menus/{menuId}": {
+      "schema": { "$ref": "#/entities/FinanceMenu" },
+      "description": "Menu rekapitulasi keuangan dinamis yang dapat ditambah atau diubah."
+    },
+    "/transactions/{transactionId}": {
+      "schema": { "$ref": "#/entities/FinancialTransaction" },
+      "description": "Seluruh transaksi pemasukan dan pengeluaran yang masuk otomatis ke dashboard tahunan."
+    },
+    "/appConfig/{configId}": {
+      "schema": { "$ref": "#/entities/AppConfig" },
+      "description": "Konfigurasi global perusahaan dan status inisialisasi."
+    },
+    "/corporateCompanies/{companyId}": {
+      "schema": { "$ref": "#/entities/CorporateCompany" },
+      "description": "Direktori perusahaan corporate untuk dropdown input harian serta penerbitan Surat Tagihan, Invoice, dan Invoice Attachment."
+    }
+  }
+}

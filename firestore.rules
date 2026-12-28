@@ -1,0 +1,394 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Global Helper Primitives ----------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerified() && request.auth.token.email == 'frzznaim@gmail.com';
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        isBootstrapAdmin() ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isActiveStaff() {
+      return isVerified() && (
+        isAdmin() ||
+        (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isActive == true
+        )
+      );
+    }
+
+    // ---------- Entity Validation Blueprints ----------
+    function isValidUserProfile(data) {
+      return data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.role in ['admin', 'karyawan']
+        && data.branch is string && data.branch.size() >= 1 && data.branch.size() <= 80
+        && data.department is string && data.department.size() >= 1 && data.department.size() <= 80
+        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 500))
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data) {
+      return data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data) {
+      return data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 128 && data.grantedBy.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.createdAt is timestamp;
+    }
+
+    function isValidFinanceMenu(data) {
+      return data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 60
+        && data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 60 && data.slug.matches('^[a-z0-9\\-]+$')
+        && data.description is string && data.description.size() <= 220
+        && data.type in ['pemasukan', 'pengeluaran', 'keduanya']
+        && data.icon is string && data.icon.size() >= 1 && data.icon.size() <= 40
+        && data.color is string && data.color.size() == 7 && data.color.matches('^#[0-9A-Fa-f]{6}$')
+        && data.order is number && data.order >= 0 && data.order <= 999
+        && data.isActive is bool
+        && data.includeInDashboard is bool
+        && data.categories is list && data.categories.size() <= 25
+        && (data.categories.size() == 0 || (data.categories[0] is string && data.categories[0].size() >= 1 && data.categories[0].size() <= 80))
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 && data.createdBy.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFinancialTransaction(data) {
+      return data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.menuId is string && data.menuId.size() >= 1 && data.menuId.size() <= 128 && data.menuId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.type in ['pemasukan', 'pengeluaran']
+        && data.date is string && data.date.size() == 10 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.year is number && data.year >= 2000 && data.year <= 2100
+        && data.month is number && data.month >= 1 && data.month <= 12
+        && data.referenceNo is string && data.referenceNo.size() <= 60
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.description is string && data.description.size() >= 2 && data.description.size() <= 240
+        && data.amount is number && data.amount > 0 && data.amount <= 999999999999
+        && data.branch is string && data.branch.size() >= 1 && data.branch.size() <= 80
+        && data.paymentMethod in ['Transfer Bank', 'Tunai / Kas', 'QRIS', 'Giro / Cek', 'Tempo Korporat']
+        && data.status in ['tercatat', 'terverifikasi', 'pending']
+        && data.notes is string && data.notes.size() <= 400
+        && (!('companyId' in data) || (data.companyId is string && data.companyId.size() <= 128 && (data.companyId.size() == 0 || data.companyId.matches('^[a-zA-Z0-9_\\-]+$'))))
+        && (!('resi' in data) || (data.resi is string && data.resi.size() <= 60))
+        && (!('recipient' in data) || (data.recipient is string && data.recipient.size() <= 160))
+        && (!('destination' in data) || (data.destination is string && data.destination.size() <= 40))
+        && (!('serviceType' in data) || (data.serviceType is string && data.serviceType.size() <= 30))
+        && (!('weightKg' in data) || (data.weightKg is number && data.weightKg >= 0 && data.weightKg <= 100000))
+        && (!('pcs' in data) || (data.pcs is number && data.pcs >= 0 && data.pcs <= 100000))
+        && (!('grossCost' in data) || (data.grossCost is number && data.grossCost >= 0 && data.grossCost <= 999999999999))
+        && (!('disc5' in data) || (data.disc5 is number && data.disc5 >= 0 && data.disc5 <= 999999999999))
+        && (!('disc10' in data) || (data.disc10 is number && data.disc10 >= 0 && data.disc10 <= 999999999999))
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 && data.createdBy.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 100
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 && data.updatedBy.matches('^[a-zA-Z0-9_\\-]+$')))
+        && (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 100))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAppConfig(data) {
+      return data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 100
+        && data.seededMenus is bool
+        && data.seededDemoData is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDailyNote(data) {
+      return data.date is string && data.date.size() == 10 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.content is string && data.content.size() <= 5000
+        && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 && data.updatedBy.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 100
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCorporateCompany(data) {
+      return data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 160
+        && data.customerId is string && data.customerId.size() <= 60
+        && data.address is string && data.address.size() <= 240
+        && data.province is string && data.province.size() <= 80
+        && data.phone is string && data.phone.size() <= 40
+        && data.contractNo is string && data.contractNo.size() <= 80
+        && data.defaultDiscRate in ['none', '5', '10']
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 && data.createdBy.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ---------- /users/{userId} ----------
+    match /users/{userId} {
+      allow get: if isVerified() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().keys().hasAll(['uid', 'displayName', 'role', 'branch', 'department', 'isActive', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['uid', 'displayName', 'role', 'branch', 'department', 'avatarUrl', 'isActive', 'createdAt', 'updatedAt'])
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (request.auth.uid == userId && incoming().isActive == true && (
+            (isBootstrapAdmin() && incoming().role == 'admin') ||
+            (!isBootstrapAdmin() && incoming().role == 'karyawan')
+          )) ||
+          isAdmin()
+        );
+
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'branch', 'department', 'avatarUrl', 'isActive', 'updatedAt'])) ||
+          (request.auth.uid == userId && incoming().role == existing().role && incoming().isActive == existing().isActive && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'branch', 'department', 'avatarUrl', 'updatedAt']))
+        );
+
+      allow delete: if isAdmin() && isValidId(userId) && userId != request.auth.uid;
+
+      // Split Collection PII Isolation
+      match /private/{docId} {
+        allow get: if isVerified() && isValidId(userId) && isValidId(docId) && docId == 'info' && (request.auth.uid == userId || isAdmin());
+        allow list: if false;
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(docId)
+          && docId == 'info'
+          && isValidUserPrivateInfo(incoming())
+          && incoming().keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['uid', 'email', 'createdAt', 'updatedAt'])
+          && incoming().uid == userId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            (request.auth.uid == userId && incoming().email == request.auth.token.email) ||
+            isAdmin()
+          );
+
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(docId)
+          && docId == 'info'
+          && isValidUserPrivateInfo(incoming())
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt'])
+          && (
+            (request.auth.uid == userId && incoming().email == request.auth.token.email) ||
+            isAdmin()
+          );
+
+        allow delete: if false;
+      }
+    }
+
+    // ---------- /admins/{adminId} ----------
+    match /admins/{adminId} {
+      allow get: if isVerified() && isValidId(adminId) && (request.auth.uid == adminId || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerified()
+        && isValidId(adminId)
+        && isValidAdminRecord(incoming())
+        && incoming().keys().hasAll(['uid', 'grantedBy', 'createdAt'])
+        && incoming().keys().hasOnly(['uid', 'grantedBy', 'createdAt'])
+        && incoming().uid == adminId
+        && incoming().grantedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && ((isBootstrapAdmin() && adminId == request.auth.uid) || isAdmin());
+
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(adminId) && adminId != request.auth.uid;
+    }
+
+    // ---------- /menus/{menuId} ----------
+    match /menus/{menuId} {
+      allow get: if isActiveStaff() && isValidId(menuId) && (existing().isActive == true || isAdmin());
+      allow list: if isAdmin() || (isActiveStaff() && existing().isActive == true);
+
+      allow create: if isAdmin()
+        && isValidId(menuId)
+        && isValidFinanceMenu(incoming())
+        && incoming().keys().hasAll(['id', 'name', 'slug', 'description', 'type', 'icon', 'color', 'order', 'isActive', 'includeInDashboard', 'categories', 'createdBy', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'name', 'slug', 'description', 'type', 'icon', 'color', 'order', 'isActive', 'includeInDashboard', 'categories', 'createdBy', 'createdAt', 'updatedAt'])
+        && incoming().id == menuId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(menuId)
+        && isValidFinanceMenu(incoming())
+        && incoming().id == existing().id
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'slug', 'description', 'type', 'icon', 'color', 'order', 'isActive', 'includeInDashboard', 'categories', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidId(menuId);
+    }
+
+    // ---------- /transactions/{transactionId} ----------
+    match /transactions/{transactionId} {
+      allow get: if isActiveStaff() && isValidId(transactionId);
+      allow list: if isAdmin() || (isActiveStaff() && existing().year >= 2000 && existing().year <= 2100);
+
+      allow create: if isActiveStaff()
+        && isValidId(transactionId)
+        && isValidFinancialTransaction(incoming())
+        && incoming().keys().hasAll(['id', 'menuId', 'type', 'date', 'year', 'month', 'referenceNo', 'category', 'description', 'amount', 'branch', 'paymentMethod', 'status', 'notes', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'menuId', 'type', 'date', 'year', 'month', 'referenceNo', 'category', 'description', 'amount', 'branch', 'paymentMethod', 'status', 'notes', 'companyId', 'resi', 'recipient', 'destination', 'serviceType', 'weightKg', 'pcs', 'grossCost', 'disc5', 'disc10', 'createdBy', 'createdByName', 'updatedBy', 'updatedByName', 'createdAt', 'updatedAt'])
+        && incoming().id == transactionId
+        && incoming().createdBy == request.auth.uid
+        && (!('updatedBy' in incoming()) || incoming().updatedBy == request.auth.uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/menus/$(incoming().menuId))
+        && (isAdmin() || incoming().status in ['tercatat', 'pending']);
+
+      allow update: if isActiveStaff()
+        && isValidId(transactionId)
+        && isValidFinancialTransaction(incoming())
+        && incoming().id == existing().id
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (!('updatedBy' in incoming()) || incoming().updatedBy == request.auth.uid)
+        && (incoming().menuId == existing().menuId || exists(/databases/$(database)/documents/menus/$(incoming().menuId)))
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['menuId', 'type', 'date', 'year', 'month', 'referenceNo', 'category', 'description', 'amount', 'branch', 'paymentMethod', 'status', 'notes', 'companyId', 'resi', 'recipient', 'destination', 'serviceType', 'weightKg', 'pcs', 'grossCost', 'disc5', 'disc10', 'updatedBy', 'updatedByName', 'updatedAt'])) ||
+          (
+            (existing().createdBy == request.auth.uid || existing().menuId == 'laporan-harian')
+            && existing().status != 'terverifikasi'
+            && incoming().status in ['tercatat', 'pending']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['type', 'date', 'year', 'month', 'referenceNo', 'category', 'description', 'amount', 'branch', 'paymentMethod', 'status', 'notes', 'companyId', 'resi', 'recipient', 'destination', 'serviceType', 'weightKg', 'pcs', 'grossCost', 'disc5', 'disc10', 'updatedBy', 'updatedByName', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isActiveStaff()
+        && isValidId(transactionId)
+        && (isAdmin() || (existing().createdBy == request.auth.uid && existing().status != 'terverifikasi'));
+    }
+
+    // ---------- /appConfig/{configId} ----------
+    match /appConfig/{configId} {
+      allow get: if isActiveStaff() && isValidId(configId) && configId == 'meta';
+      allow list: if false;
+
+      allow create: if isAdmin()
+        && isValidId(configId)
+        && configId == 'meta'
+        && isValidAppConfig(incoming())
+        && incoming().keys().hasAll(['companyName', 'seededMenus', 'seededDemoData', 'updatedAt'])
+        && incoming().keys().hasOnly(['companyName', 'seededMenus', 'seededDemoData', 'updatedAt'])
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(configId)
+        && configId == 'meta'
+        && isValidAppConfig(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['companyName', 'seededMenus', 'seededDemoData', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    // ---------- /dailyNotes/{dateId} ----------
+    match /dailyNotes/{dateId} {
+      allow get: if isActiveStaff() && isValidId(dateId) && dateId.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+      allow list: if isActiveStaff();
+
+      allow create: if isActiveStaff()
+        && isValidId(dateId)
+        && dateId.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && isValidDailyNote(incoming())
+        && incoming().keys().hasAll(['date', 'content', 'updatedBy', 'updatedByName', 'updatedAt'])
+        && incoming().keys().hasOnly(['date', 'content', 'updatedBy', 'updatedByName', 'updatedAt'])
+        && incoming().date == dateId
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+
+      allow update: if isActiveStaff()
+        && isValidId(dateId)
+        && dateId.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && isValidDailyNote(incoming())
+        && incoming().date == existing().date
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'updatedBy', 'updatedByName', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidId(dateId);
+    }
+
+    // ---------- /corporateCompanies/{companyId} ----------
+    match /corporateCompanies/{companyId} {
+      allow get: if isActiveStaff() && isValidId(companyId);
+      allow list: if isActiveStaff();
+
+      allow create: if isActiveStaff()
+        && isValidId(companyId)
+        && isValidCorporateCompany(incoming())
+        && incoming().keys().hasAll(['id', 'name', 'customerId', 'address', 'province', 'phone', 'contractNo', 'defaultDiscRate', 'createdBy', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'name', 'customerId', 'address', 'province', 'phone', 'contractNo', 'defaultDiscRate', 'createdBy', 'createdAt', 'updatedAt'])
+        && incoming().id == companyId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isActiveStaff()
+        && isValidId(companyId)
+        && isValidCorporateCompany(incoming())
+        && incoming().id == existing().id
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'customerId', 'address', 'province', 'phone', 'contractNo', 'defaultDiscRate', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidId(companyId);
+    }
+  }
+}
