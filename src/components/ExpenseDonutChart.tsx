@@ -9,6 +9,7 @@ import {
 import { EXPENSE_PIE_COLORS } from '../types/finance';
 import { formatRupiah, formatRupiahCompact } from '../lib/formatters';
 import { RupiahCell } from './RupiahCell';
+import { MarqueeText } from './MarqueeText';
 
 export interface ExpenseSlice {
   name: string;
@@ -21,6 +22,7 @@ interface ExpenseDonutChartProps {
   subtitle: string;
   data: ExpenseSlice[];
   emptyMessage?: string;
+  onSliceClick?: (name: string) => void;
 }
 
 export function ExpenseDonutChart({
@@ -28,6 +30,7 @@ export function ExpenseDonutChart({
   subtitle,
   data,
   emptyMessage = 'Belum ada pengeluaran tercatat untuk periode ini.',
+  onSliceClick,
 }: ExpenseDonutChartProps) {
   const sorted = useMemo(
     () => [...data].filter((item) => item.value > 0).sort((a, b) => b.value - a.value),
@@ -43,7 +46,10 @@ export function ExpenseDonutChart({
     <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col h-full">
       <div className="mb-3">
         <h3 className="text-sm font-bold text-slate-900">{title}</h3>
-        <p className="text-[11px] text-slate-500 mt-0.5">{subtitle}</p>
+        <p className="text-[11px] text-slate-500 mt-0.5">
+          {subtitle}
+          {onSliceClick && sorted.length > 0 ? ' · Klik diagram atau baris untuk rincian' : ''}
+        </p>
       </div>
 
       {sorted.length === 0 ? (
@@ -67,11 +73,17 @@ export function ExpenseDonutChart({
                   paddingAngle={2}
                   stroke="#FFFFFF"
                   strokeWidth={2}
+                  onClick={(entry) => {
+                    if (onSliceClick && entry?.name) {
+                      onSliceClick(String(entry.name));
+                    }
+                  }}
                 >
                   {sorted.map((entry, idx) => (
                     <Cell
                       key={entry.name}
                       fill={EXPENSE_PIE_COLORS[idx % EXPENSE_PIE_COLORS.length]}
+                      className={onSliceClick ? 'cursor-pointer hover:opacity-85 transition-opacity' : undefined}
                     />
                   ))}
                 </Pie>
@@ -113,7 +125,7 @@ export function ExpenseDonutChart({
                     Porsi
                   </th>
                   <th className="text-right px-2.5 py-1.5 w-[38%]">
-                    Nominal (Rp)
+                    Nominal
                   </th>
                 </tr>
               </thead>
@@ -122,19 +134,25 @@ export function ExpenseDonutChart({
                   const color = EXPENSE_PIE_COLORS[idx % EXPENSE_PIE_COLORS.length];
                   const pct = totalExpense > 0 ? (item.value / totalExpense) * 100 : 0;
                   return (
-                    <tr key={item.name} className="hover:bg-slate-50/80">
+                    <tr
+                      key={item.name}
+                      onClick={onSliceClick ? () => onSliceClick(item.name) : undefined}
+                      title={onSliceClick ? `Klik untuk membuka rincian ${item.name}` : undefined}
+                      className={
+                        onSliceClick
+                          ? 'hover:bg-blue-50/70 cursor-pointer transition-colors'
+                          : 'hover:bg-slate-50/80'
+                      }
+                    >
                       <td className="px-2.5 py-1.5 border-r border-slate-100">
                         <div className="flex items-center gap-1.5 min-w-0">
                           <span
                             className="w-2.5 h-2.5 rounded-sm shrink-0"
                             style={{ backgroundColor: color }}
                           />
-                          <span className="font-medium text-slate-800 truncate" title={item.name}>
+                          <MarqueeText className="font-medium text-slate-800 flex-1">
                             {item.name}
-                          </span>
-                          <span className="text-[10px] text-slate-400 shrink-0 tabular-nums">
-                            ({item.count})
-                          </span>
+                          </MarqueeText>
                         </div>
                       </td>
                       <td className="px-2 py-1.5 text-right font-mono tabular-nums font-semibold text-slate-700 border-r border-slate-100">

@@ -23,6 +23,12 @@ export interface MenuAccessRequest {
   decidedBy?: string;
 }
 
+export interface AccountPreferences {
+  defaultPaymentMethod?: PaymentMethod;
+  autoSyncCorporateNotes?: boolean;
+  weatherThemeEnabled?: boolean;
+}
+
 export interface AppSessionUser {
   id: string;
   username: string;
@@ -43,6 +49,7 @@ export interface AppSessionUser {
   isBuiltIn?: boolean;
   allowedMenus?: LockableMenuRoute[];
   menuRequests?: MenuAccessRequest[];
+  preferences?: AccountPreferences;
 }
 
 export type MenuFinanceType = 'pemasukan' | 'pengeluaran' | 'keduanya';
@@ -54,7 +61,8 @@ export type PaymentMethod =
   | 'Tunai / Kas'
   | 'QRIS'
   | 'Giro / Cek'
-  | 'Tempo Korporat';
+  | 'Tempo Korporat'
+  | 'COD (Bayar di Tujuan)';
 
 export type TransactionStatus = 'tercatat' | 'terverifikasi' | 'pending';
 
@@ -110,6 +118,11 @@ export interface DebtRecord {
   updatedAtMs: number;
   updatedTz?: string;
   updatedTzId?: string;
+  restoredBy?: string;
+  restoredByName?: string;
+  restoredAtMs?: number;
+  restoredTz?: string;
+  restoredTzId?: string;
 }
 
 /**
@@ -269,6 +282,41 @@ export interface FinancialTransaction {
   updatedAt?: Timestamp;
   updatedTz?: string;
   updatedTzId?: string;
+  restoredBy?: string;
+  restoredByName?: string;
+  restoredAtMs?: number;
+  restoredTz?: string;
+  restoredTzId?: string;
+}
+
+export type TrashSourceMenu = 'daily' | 'corporate' | 'cod' | 'khusus' | 'utang';
+
+export interface TrashItem {
+  id: string;
+  entityType: 'transaction' | 'debt';
+  sourceMenu: TrashSourceMenu;
+  sourceLabel: string;
+  entityId: string;
+  dateISO: string;
+  title: string;
+  category?: string;
+  amount: number;
+  txType?: TransactionType;
+  paymentMethod?: string;
+  notes?: string;
+  resi?: string;
+  snapshot: Record<string, unknown>;
+  relatedSnapshots?: Record<string, unknown>[];
+  deletedBy: string;
+  deletedByName: string;
+  deletedAtMs: number;
+  deletedTz?: string;
+  deletedTzId?: string;
+  restoredBy?: string;
+  restoredByName?: string;
+  restoredAtMs?: number;
+  restoredTz?: string;
+  restoredTzId?: string;
 }
 
 export type CorporateDiscRate = 'none' | '5' | '10';
@@ -306,7 +354,7 @@ export interface DailyNote {
   updatedTzId?: string;
 }
 
-export const DEFAULT_BRANCH = 'Cabang Utama Kota Palu';
+export const DEFAULT_BRANCH = 'Agen Utama Kota Palu';
 
 export const TIKI_BRANCHES = [DEFAULT_BRANCH] as const;
 
@@ -316,6 +364,7 @@ export const PAYMENT_METHODS: PaymentMethod[] = [
   'QRIS',
   'Giro / Cek',
   'Tempo Korporat',
+  'COD (Bayar di Tujuan)',
 ];
 
 export const MONTH_NAMES_ID = [
@@ -392,6 +441,13 @@ export const PINNED_DAILY_ITEMS: PinnedDailyItem[] = [
     category: 'Pengiriman Corporate',
     defaultType: 'pemasukan',
     aliases: ['pengiriman corporate', 'pemasukan pengiriman corporate'],
+  },
+  {
+    key: 'pengiriman_cod',
+    label: 'PENGIRIMAN COD',
+    category: 'Pengiriman COD',
+    defaultType: 'pemasukan',
+    aliases: ['pengiriman cod', 'pemasukan pengiriman cod'],
   },
   {
     key: 'uang_makan',

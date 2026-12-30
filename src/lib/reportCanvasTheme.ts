@@ -101,7 +101,7 @@ type MotifColors = {
   barStops: [string, string, string];
 };
 
-const MOTIF_CANVAS_MAP: Record<HolidayMotif, MotifColors> = {
+const MOTIF_CANVAS_MAP: Partial<Record<HolidayMotif, MotifColors>> = {
   // Major Holidays
   newyear: {
     headerBg: '#0C1D4A',
@@ -477,7 +477,20 @@ export function resolveReportCanvasPalette(
 ): ReportCanvasPalette {
   const dt = parseThemeDate(dateISO);
   const theme = getActiveHolidayTheme(dt);
-  const colors = MOTIF_CANVAS_MAP[theme.motif] || MOTIF_CANVAS_MAP.may_express;
+  const colors: MotifColors = MOTIF_CANVAS_MAP[theme.motif] ?? MOTIF_CANVAS_MAP.may_express ?? {
+    headerBg: '#0A2540',
+    headerBgEnd: '#0040C0',
+    accent: '#0040C0',
+    accentSoft: '#FBBF24',
+    headerWash: '#F0F7FF',
+    borderTint: '#BFDBFE',
+    badgeBg: '#DBEAFE',
+    badgeText: '#1E40AF',
+    badgeBorder: '#93C5FD',
+    groupBg: '#EFF6FF',
+    groupBorder: '#BFDBFE',
+    barStops: ['#0040C0', '#FBBF24', '#DC2626'],
+  };
   return {
     theme,
     isHoliday: theme.isHoliday !== false,
@@ -736,6 +749,12 @@ export function drawThemedReportHeader({
   ctx.stroke();
 }
 
+let activeReportDownloaderName = '';
+
+export function setReportDownloaderName(name: string): void {
+  activeReportDownloaderName = (name || '').trim();
+}
+
 export function drawThemedReportFooter({
   ctx,
   pageW,
@@ -743,6 +762,7 @@ export function drawThemedReportFooter({
   padX,
   palette,
   downloadedAtLabel,
+  downloadedByName,
 }: {
   ctx: CanvasRenderingContext2D;
   pageW: number;
@@ -750,6 +770,7 @@ export function drawThemedReportFooter({
   padX: number;
   palette: ReportCanvasPalette;
   downloadedAtLabel: string;
+  downloadedByName?: string;
 }): void {
   const footerLineY = pageH - 58;
   ctx.strokeStyle = palette.borderTint;
@@ -773,10 +794,15 @@ export function drawThemedReportFooter({
     footerLineY + 25
   );
 
+  const actor = (downloadedByName || activeReportDownloaderName || '').trim();
+  const footerRight = actor
+    ? `Diunduh pada: ${downloadedAtLabel} · oleh ${actor}`
+    : `Diunduh pada: ${downloadedAtLabel}`;
+
   ctx.textAlign = 'right';
   ctx.fillStyle = '#64748B';
   ctx.font = `500 15px ${REPORT_SANS}`;
-  ctx.fillText(`Diunduh pada: ${downloadedAtLabel}`, pageW - padX, footerLineY + 25);
+  ctx.fillText(footerRight, pageW - padX, footerLineY + 25);
 
   // Subtle thin bottom themed accent bar
   const barGrad = ctx.createLinearGradient(0, 0, pageW, 0);
@@ -814,3 +840,30 @@ export async function loadReportAssets(palette: ReportCanvasPalette): Promise<{
   const fallbackLogo = await load(REPORT_LOGO_FALLBACK);
   return { logoImg: fallbackLogo, mascotImg, isTransparentLogo: false };
 }
+
+/**
+ * Creates a crisp high-DPI canvas backing store so exported JPGs stay razor-sharp
+ * even when zoomed in on phones or desktops, while safely staying within browser
+ * max-canvas-pixel limits for very tall reports.
+ */
+export function createHdCanvas(
+  logicalWidth: number,
+  logicalHeight: number,
+  targetScale = 2
+): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D; scale: number } {
+  const MAX_PIXELS = 42_000_000;
+  const maxSafeScale = Math.sqrt(MAX_PIXELS / Math.max(1, logicalWidth * logicalHeight));
+  const scale = Math.max(1, Math.min(targetScale, maxSafeScale));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(logicalWidth * scale);
+  canvas.height = Math.round(logicalHeight * scale);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Canvas 2D context unavailable');
+  }
+  ctx.scale(scale, scale);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  return { canvas, ctx, scale };
+}
+

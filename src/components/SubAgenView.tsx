@@ -1,19 +1,16 @@
 import { useMemo, useState } from 'react';
 import {
-  MapPin,
   Download,
   Printer,
   Search,
-  ArrowRight,
   Clock,
-  Receipt,
-  Building,
-  TrendingUp,
   Plus,
   Trash2,
   Loader2,
 } from 'lucide-react';
+import { KpiCard } from './KpiCard';
 import { UserAvatarChip } from './UserAvatarChip';
+import { MarqueeText } from './MarqueeText';
 import {
   DEFAULT_BRANCH,
   EXPENSE_PIE_COLORS,
@@ -32,6 +29,7 @@ import {
 } from '../lib/formatters';
 import { downloadSubAgenReportAsJpg } from '../lib/summaryReportJpg';
 import { ExpenseDonutChart } from './ExpenseDonutChart';
+import { CategoryDetailModal } from './CategoryDetailModal';
 import { RupiahCell } from './RupiahCell';
 
 interface SubAgenViewProps {
@@ -63,6 +61,7 @@ export function SubAgenView({
   const [savingSubAgen, setSavingSubAgen] = useState(false);
   const [subAgenError, setSubAgenError] = useState<string | null>(null);
   const [exportingJpg, setExportingJpg] = useState(false);
+  const [modalSubAgen, setModalSubAgen] = useState<string | null>(null);
 
   // All sub agen expenses for selectedYear (official + custom + auto-detected SA ...)
   const yearSubAgenEntries = useMemo(() => {
@@ -330,7 +329,7 @@ export function SubAgenView({
       <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4">
         <div className="space-y-1.5">
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-            <span className="font-semibold text-[#0040C0]">Otomatis dari Laporan Harian</span>
+            <span className="font-semibold text-[#0040C0]">Laporan Harian</span>
             <span aria-hidden="true">·</span>
             <span className="font-medium text-slate-700">{DEFAULT_BRANCH}</span>
             <span aria-hidden="true">·</span>
@@ -358,12 +357,14 @@ export function SubAgenView({
               )}
             </span>
           </div>
-          <h2 className="text-xl font-bold text-slate-900">
-            Rekapitulasi Pengeluaran Sub Agen — {periodLabel}
-          </h2>
-          <p className="text-xs text-slate-500">
-            Otomatis mendeteksi pengeluaran bertuliskan <strong>SA</strong> / <strong>sa</strong> / <strong>Sub Agen</strong> (seperti <em>SA Buol</em>, <em>Sub Agen Donggala</em>, <em>SUB AGEN Parigi</em>, dll.) dari Laporan Keuangan Harian.
-          </p>
+          <div className="space-y-0.5">
+            <h2 className="text-xl font-bold text-slate-900 leading-tight">
+              Rekapitulasi Pengeluaran Sub Agen
+            </h2>
+            <p className="text-xs font-semibold text-[#0040C0]">
+              {periodLabel}
+            </p>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0 no-print">
@@ -439,7 +440,7 @@ export function SubAgenView({
         >
           <div className="flex-1 min-w-0">
             <label className="block text-[11px] font-bold text-[#002B7F] mb-1">
-              Tambah Sub Agen Baru (Otomatis Tersimpan &amp; Terhubung ke Semua Akun)
+              Tambah Sub Agen Baru
             </label>
             <input
               type="text"
@@ -478,57 +479,31 @@ export function SubAgenView({
 
       {/* 4 KPI Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <div className="bg-white border border-red-200/80 rounded-xl px-4 py-3.5">
-          <div className="flex items-center gap-1.5 text-[11px] font-medium text-red-800">
-            <Receipt className="w-3.5 h-3.5" />
-            Total Pengeluaran Sub Agen
-          </div>
-          <p className="text-lg font-bold font-mono tabular-nums text-[#DC2626] mt-1">
-            {formatRupiah(totalAmount)}
-          </p>
-          <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-            Periode {periodLabel}
-          </p>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl px-4 py-3.5">
-          <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500">
-            <MapPin className="w-3.5 h-3.5" />
-            Total Transaksi
-          </div>
-          <p className="text-lg font-bold font-mono tabular-nums text-[#002B7F] mt-1">
-            {periodEntries.length} transaksi
-          </p>
-          <p className="text-[11px] text-slate-400 mt-0.5">
-            Otomatis terbaca dari input harian
-          </p>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl px-4 py-3.5">
-          <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500">
-            <TrendingUp className="w-3.5 h-3.5" />
-            Sub Agen Tertinggi
-          </div>
-          <p className="text-lg font-bold text-slate-900 mt-1 truncate">
-            {topSubAgen ? topSubAgen.name : '—'}
-          </p>
-          <p className="text-[11px] font-mono tabular-nums text-[#DC2626] mt-0.5">
-            {topSubAgen ? formatRupiah(topSubAgen.total) : 'Belum ada data'}
-          </p>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl px-4 py-3.5">
-          <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500">
-            <Building className="w-3.5 h-3.5" />
-            Sub Agen Aktif
-          </div>
-          <p className="text-lg font-bold font-mono tabular-nums text-emerald-700 mt-1">
-            {activeOfficialCount} / {totalRegisteredCount}
-          </p>
-          <p className="text-[11px] text-slate-400 mt-0.5">
-            Total {totalRegisteredCount} Sub Agen (resmi &amp; tambahan)
-          </p>
-        </div>
+        <KpiCard
+          tone="red"
+          label="Total Pengeluaran Sub Agen"
+          value={formatRupiah(totalAmount)}
+          sub={`Periode ${periodLabel}`}
+        />
+        <KpiCard
+          tone="navy"
+          label="Total Transaksi"
+          value={`${periodEntries.length} transaksi`}
+        />
+        <KpiCard
+          tone="teal"
+          label="Sub Agen Tertinggi"
+          value={topSubAgen ? topSubAgen.name : '—'}
+          valueMono={false}
+          sub={topSubAgen ? formatRupiah(topSubAgen.total) : 'Belum ada data'}
+          subClassName="text-[#DC2626] font-mono"
+        />
+        <KpiCard
+          tone="emerald"
+          label="Sub Agen Aktif"
+          value={`${activeOfficialCount} / ${totalRegisteredCount}`}
+          sub={`Total ${totalRegisteredCount} Sub Agen`}
+        />
       </div>
 
       {/* Chart + 11 Sub Agen Summary Table */}
@@ -539,6 +514,7 @@ export function SubAgenView({
             subtitle="Porsi nominal pengeluaran masing-masing Sub Agen (Donggala, Buol, Parigi, dll.)"
             data={donutData}
             emptyMessage={`Belum ada pengeluaran Sub Agen pada ${periodLabel}. Masukkan pengeluaran dengan tulisan "SA" atau "Sub Agen" beserta nama kota di Laporan Harian.`}
+            onSliceClick={(name) => setModalSubAgen(name)}
           />
         </div>
 
@@ -548,9 +524,6 @@ export function SubAgenView({
               <h3 className="text-sm font-bold text-slate-900">
                 Ringkasan {totalRegisteredCount} Sub Agen ({periodLabel})
               </h3>
-              <p className="text-[11px] text-slate-500 mt-0.5">
-                Sub Agen baru dari input harian (<em>SA ...</em> / <em>Sub Agen ...</em>) otomatis tertambah di sini
-              </p>
             </div>
             {subAgenFilter !== 'ALL' && (
               <button
@@ -571,7 +544,7 @@ export function SubAgenView({
                   <th className="text-left px-3 py-2.5 border-r border-white/15">Sub Agen</th>
                   <th className="text-center px-2 py-2.5 w-[78px] border-r border-white/15">Jumlah</th>
                   <th className="text-right px-2 py-2.5 w-[78px] border-r border-white/15">Porsi</th>
-                  <th className="text-right px-2.5 py-2.5 w-[150px] border-r border-white/15">Total Keluar (Rp)</th>
+                  <th className="text-right px-2.5 py-2.5 w-[150px] border-r border-white/15">Total Keluar</th>
                   <th className="text-left px-3 py-2.5 w-[124px]">Terakhir</th>
                 </tr>
               </thead>
@@ -583,7 +556,15 @@ export function SubAgenView({
                   return (
                     <tr
                       key={row.name}
-                      onClick={() => setSubAgenFilter(selected ? 'ALL' : row.name)}
+                      onClick={() => {
+                        setSubAgenFilter(selected ? 'ALL' : row.name);
+                        if (row.count > 0) setModalSubAgen(row.name);
+                      }}
+                      title={
+                        row.count > 0
+                          ? `Klik untuk membuka rincian ${row.name === OTHER_SUB_AGEN_NAME ? row.name : `Sub Agen ${row.name}`}`
+                          : undefined
+                      }
                       className={`cursor-pointer transition-colors ${
                         selected ? 'bg-blue-50/90' : 'hover:bg-slate-50'
                       }`}
@@ -598,19 +579,14 @@ export function SubAgenView({
                               className="w-2.5 h-2.5 rounded-sm shrink-0"
                               style={{ backgroundColor: row.total > 0 ? dotColor : '#CBD5E1' }}
                             />
-                            <span className="font-semibold text-slate-900 truncate">
+                            <MarqueeText className="font-semibold text-slate-900 flex-1">
                               {row.name === OTHER_SUB_AGEN_NAME
                                 ? row.name
                                 : `Sub Agen ${row.name}`}
-                            </span>
+                            </MarqueeText>
                             {row.isCustom && (
                               <span className="px-1.5 py-0.5 rounded bg-blue-50 text-[#0040C0] text-[9px] font-bold uppercase shrink-0">
                                 Baru
-                              </span>
-                            )}
-                            {row.isAuto && (
-                              <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[9px] font-bold uppercase shrink-0">
-                                Otomatis
                               </span>
                             )}
                           </div>
@@ -723,9 +699,8 @@ export function SubAgenView({
                 <th className="text-left px-3 py-2.5 w-[156px] border-r border-white/15">Sub Agen</th>
                 <th className="text-left px-3 py-2.5 border-r border-white/15">Nama Pengeluaran</th>
                 <th className="text-left px-3 py-2.5 w-[180px] border-r border-white/15">Catatan</th>
-                <th className="text-right px-3 py-2.5 w-[142px] border-r border-white/15">Nominal (Rp)</th>
-                <th className="text-left px-3 py-2.5 w-[130px] border-r border-white/15">Diinput Oleh</th>
-                <th className="w-[38px] no-print"></th>
+                <th className="text-right px-3 py-2.5 w-[142px] border-r border-white/15">Nominal</th>
+                <th className="text-left px-3 py-2.5 w-[152px]">Diinput Oleh</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
@@ -759,7 +734,7 @@ export function SubAgenView({
                   <td className="px-3 py-2 font-semibold text-[#DC2626] border-r border-slate-100">
                     <RupiahCell value={tx.amount} />
                   </td>
-                  <td className="px-3 py-2 text-[11px] text-slate-600 border-r border-slate-100">
+                  <td className="px-3 py-2 text-[11px] text-slate-600">
                     <UserAvatarChip
                       uid={tx.updatedBy || tx.createdBy}
                       name={tx.updatedByName || tx.createdByName}
@@ -767,14 +742,11 @@ export function SubAgenView({
                       nameClassName="text-slate-700 font-medium"
                     />
                   </td>
-                  <td className="px-2 py-2 text-center no-print">
-                    <ArrowRight className="w-3.5 h-3.5 text-[#0040C0] inline" />
-                  </td>
                 </tr>
               ))}
               {detailEntries.length === 0 && (
                 <tr>
-                  <td colSpan={8} className="px-4 py-10 text-center text-slate-500">
+                  <td colSpan={7} className="px-4 py-10 text-center text-slate-500">
                     Belum ada transaksi pengeluaran Sub Agen yang cocok dengan filter ini.
                   </td>
                 </tr>
@@ -789,7 +761,7 @@ export function SubAgenView({
                   <td className="px-3 py-2.5 text-[#DC2626] border-r border-slate-200">
                     <RupiahCell value={detailTotal} />
                   </td>
-                  <td colSpan={2} className="px-3 py-2.5 text-slate-500 font-medium">
+                  <td className="px-3 py-2.5 text-slate-500 font-medium">
                     {periodLabel}
                   </td>
                 </tr>
@@ -799,6 +771,20 @@ export function SubAgenView({
         </div>
       </div>
 
+      {modalSubAgen && (
+        <CategoryDetailModal
+          categoryName={
+            modalSubAgen === OTHER_SUB_AGEN_NAME ? modalSubAgen : `Sub Agen ${modalSubAgen}`
+          }
+          periodLabel={periodLabel}
+          transactions={periodEntries
+            .filter((e) => e.subAgenName === modalSubAgen)
+            .map((e) => e.tx)}
+          onClose={() => setModalSubAgen(null)}
+          onOpenDate={onOpenDate}
+          routeKey="sub_agen"
+        />
+      )}
     </div>
   );
 }

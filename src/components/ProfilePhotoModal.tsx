@@ -5,6 +5,8 @@ import { InitialsAvatar } from './UserAvatarChip';
 import { getActiveHolidayTheme } from '../lib/holidayTheme';
 import { getHolidayTitleFontClass } from '../lib/mascotAssets';
 import { TikiMascotSvg } from './TikiMascotSvg';
+import { MarqueeText } from './MarqueeText';
+import { AppModal } from './AppModal';
 
 interface ProfilePhotoModalProps {
   open: boolean;
@@ -135,9 +137,9 @@ export function ProfilePhotoModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[2px] flex items-center justify-center p-4 no-print">
+    <AppModal onClose={onClose} className="no-print">
       <div
-        className={`tiki-enter-dashboard bg-white rounded-2xl border border-slate-200/80 shadow-2xl w-full max-w-md overflow-hidden ${holidayTheme.loginCardBorderClass}`}
+        className={`bg-white rounded-2xl border border-slate-200/80 shadow-2xl w-full max-w-md overflow-hidden ${holidayTheme.loginCardBorderClass}`}
       >
         <div
           className="h-1.5 w-full"
@@ -154,9 +156,11 @@ export function ProfilePhotoModal({
               <Camera className="w-4 h-4 text-white" />
             </div>
             <div className="min-w-0">
-              <h3 className={`text-sm font-bold truncate ${titleFontClass}`}>Edit Foto Profil</h3>
-              <p className={`text-[11px] truncate ${holidayTheme.subtitleClass}`}>
-                {holidayTheme.sidebarChip} · Ubah foto profil akun Anda
+              <h3 className={`text-sm font-bold ${titleFontClass}`}>
+                <MarqueeText>Edit Foto Profil</MarqueeText>
+              </h3>
+              <p className={`text-[11px] ${holidayTheme.subtitleClass}`}>
+                <MarqueeText>{holidayTheme.sidebarChip} · Ubah foto profil akun Anda</MarqueeText>
               </p>
             </div>
           </div>
@@ -257,7 +261,7 @@ export function ProfilePhotoModal({
           </div>
 
           <p className="text-[11px] text-slate-400 text-center">
-            Format JPG, PNG, atau WebP. Foto otomatis disesuaikan menjadi persegi.
+            Format JPG, PNG, atau WebP. Foto disesuaikan menjadi persegi.
           </p>
         </div>
 
@@ -289,6 +293,6 @@ export function ProfilePhotoModal({
           </button>
         </div>
       </div>
-    </div>
+    </AppModal>
   );
 }

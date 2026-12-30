@@ -1,3 +1,9 @@
+import {
+  CALENDAR_HOLIDAY_SPECS,
+  buildHolidayThemeFromSpec,
+  getYearlyVariantIndex,
+} from './holidayCatalog';
+
 export type HolidayMotif =
   | 'newyear'
   | 'natal'
@@ -24,17 +30,51 @@ export type HolidayMotif =
   | 'sep_harvest'
   | 'oct_global'
   | 'nov_mountain'
-  | 'dec_yearend';
+  | 'dec_yearend'
+  | 'tritura'
+  | 'darmasamudra'
+  | 'gizi'
+  | 'pers'
+  | 'valentine'
+  | 'pekerja'
+  | 'kartini'
+  | 'buruh'
+  | 'buku'
+  | 'kebangkitan'
+  | 'lansia'
+  | 'pancasila'
+  | 'pasarmodal'
+  | 'bidan'
+  | 'keluarga'
+  | 'kejaksaan'
+  | 'veteran'
+  | 'pramuka'
+  | 'pmi'
+  | 'tani'
+  | 'kesaktian'
+  | 'batik'
+  | 'tni'
+  | 'dokter'
+  | 'guru'
+  | 'maulid'
+  | 'isramikraj'
+  | 'jumatagung'
+  | 'kenaikan'
+  | 'hut_tiki';
 
 export type HolidayRouteKey =
   | 'dashboard'
   | 'daily'
   | 'utang'
   | 'corporate'
+  | 'cod'
   | 'sub_agen'
   | 'khusus'
   | 'monthly'
-  | 'annual';
+  | 'annual'
+  | 'settings'
+  | 'guide'
+  | 'trash';
 
 export interface CourierRiddle {
   question: string;
@@ -43,6 +83,7 @@ export interface CourierRiddle {
 }
 
 export function getRouteMotionClass(route: HolidayRouteKey): string {
+  if (route === 'settings' || route === 'guide' || route === 'trash') return 'tiki-enter-dashboard';
   return `tiki-enter-${route}`;
 }
 
@@ -88,9 +129,27 @@ export interface HolidayTheme {
   loginTabActiveClass: string;
   palette: HolidayPalette;
   isHoliday?: boolean;
+  variantIndex?: number;
+  editionTag?: string;
+  fontStyle?: string;
   riddle?: CourierRiddle;
-  routeCopy: Record<HolidayRouteKey, { tag: string; title: string; subtitle: string; bgClass: string; borderClass: string }>;
+  routeCopy: Partial<Record<HolidayRouteKey, { tag: string; title: string; subtitle: string; bgClass: string; borderClass: string }>> &
+    Record<'dashboard' | 'daily' | 'utang' | 'corporate' | 'cod' | 'sub_agen' | 'khusus' | 'monthly' | 'annual', { tag: string; title: string; subtitle: string; bgClass: string; borderClass: string }>;
 }
+
+function addDaysYMD(
+  base: [number, number, number],
+  deltaDays: number
+): [number, number, number] {
+  const dt = new Date(Date.UTC(base[0], base[1] - 1, base[2] + deltaDays));
+  return [dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate()];
+}
+
+const HUT_TIKI_YEARLY_THEMES: Record<number, string> = {
+  2024: 'Menyala Sobatku!',
+  2025: 'Ngirim Tanpa Skip, Berbagi Tanpa Skip',
+  2026: 'TERU56ASSS',
+};
 
 function toDayIndex(year: number, month: number, day: number): number {
   return Math.floor(Date.UTC(year, month - 1, day) / 86_400_000);
@@ -222,6 +281,13 @@ function buildGenericRouteCopy(
       bgClass: gradients[2],
       borderClass,
     },
+    cod: {
+      tag: `${shortBadge} · COD`,
+      title: `Pengiriman COD — ${eventName}`,
+      subtitle: 'Pantau piutang bayar di tujuan dan pelunasan saat paket tiba dengan rapi.',
+      bgClass: gradients[2],
+      borderClass,
+    },
     sub_agen: {
       tag: `${shortBadge} · Jaringan`,
       title: `Jaringan Sub Agen — ${eventName}`,
@@ -248,6 +314,20 @@ function buildGenericRouteCopy(
       title: `Pencapaian Tahunan — ${eventName}`,
       subtitle: 'Bersama melangkah lebih jauh untuk kesuksesan PT. TIKI IRHANA BERKAH.',
       bgClass: gradients[6],
+      borderClass,
+    },
+    settings: {
+      tag: `${shortBadge} · Pengaturan`,
+      title: `Pengaturan Akun & Preferensi — ${eventName}`,
+      subtitle: 'Kelola profil, keamanan akun, verifikasi Gmail, dan preferensi kerja dengan mudah.',
+      bgClass: gradients[0],
+      borderClass,
+    },
+    guide: {
+      tag: `${shortBadge} · Panduan`,
+      title: `Panduan Penggunaan — ${eventName}`,
+      subtitle: 'Pelajari seluruh fitur aplikasi secara terstruktur dari fitur dasar hingga lanjutan.',
+      bgClass: gradients[1],
       borderClass,
     },
   };
@@ -759,8 +839,15 @@ export function getMonthlyTheme(dateInput: Date = new Date()): HolidayTheme {
       },
       corporate: {
         tag: `${cfg.monthName} · Corporate`,
-        title: `Mitra & Tagihan Corporate`,
+        title: `Mitra & Piutang Corporate`,
         subtitle: 'Invoice, surat tagihan, dan piutang perusahaan terpantau rapi setiap hari.',
+        bgClass: g[3],
+        borderClass: cfg.borderClass,
+      },
+      cod: {
+        tag: `${cfg.monthName} · COD`,
+        title: `Pengiriman COD (Bayar di Tujuan)`,
+        subtitle: 'Catat tujuan, biaya COD, dan pelunasan otomatis saat paket sampai.',
         bgClass: g[3],
         borderClass: cfg.borderClass,
       },
@@ -806,125 +893,130 @@ export function getActiveHolidayTheme(dateInput: Date = new Date()): HolidayThem
   const day = dateInput.getDate();
   const now: [number, number, number] = [year, month, day];
   const hijri = getHijriParts(dateInput);
+  const paskah = PASKAH_DATES[year];
+  const jumatAgung = paskah ? addDaysYMD(paskah, -2) : undefined;
+  const kenaikanYesus = paskah ? addDaysYMD(paskah, 39) : undefined;
 
-  // 1. Idul Fitri
+  const fromSpec = (
+    key: keyof typeof CALENDAR_HOLIDAY_SPECS,
+    options?: Parameters<typeof buildHolidayThemeFromSpec>[2]
+  ): HolidayTheme | null => {
+    const spec = CALENDAR_HOLIDAY_SPECS[key];
+    return spec ? buildHolidayThemeFromSpec(spec, year, options) : null;
+  };
+
+  // --- PRIORITY 1: Exact Major Religious Holidays ---
+  // 1. Idulfitri (2 days before – 4 days after)
   const lebaran = IDUL_FITRI_DATES[year];
   const isLebaranHijri =
-    (hijri?.month === 10 && hijri.day <= 4) || (hijri?.month === 9 && hijri.day >= 28);
+    (hijri?.month === 10 && hijri.day <= 4) || (hijri?.month === 9 && hijri.day >= 29);
   if (isWithin(lebaran, now, 2, 4) || (!lebaran && isLebaranHijri)) {
-    return {
-      id: `idul-fitri-${year}`,
-      motif: 'lebaran',
-      yearLabel: String(year),
-      title: 'Selamat Hari Raya Idul Fitri',
-      subtitle: 'Mohon Maaf Lahir dan Batin — Semoga keberkahan & kelancaran menyertai kita semua.',
-      badgeText: 'Edisi Lebaran',
-      sidebarChip: 'Idul Fitri',
-      bannerBgClass: 'bg-gradient-to-r from-[#052E2B] via-[#047857] to-[#065F46]',
-      bannerBorderClass: 'border-amber-300/40',
-      titleClass: 'text-amber-200',
-      subtitleClass: 'text-emerald-50/95',
-      badgeClass: 'bg-amber-300/20 text-amber-100 border border-amber-200/40',
-      accentGradientStyle: 'linear-gradient(90deg, #059669 0%, #FBBF24 50%, #059669 100%)',
-      sidebarBgClass: 'bg-gradient-to-b from-[#064E3B] via-[#065F46] to-[#022C22]',
-      sidebarActiveClass:
-        'bg-gradient-to-r from-amber-400 to-yellow-300 text-emerald-950 font-bold shadow-md shadow-emerald-950/40',
-      sidebarActiveIconClass: 'text-emerald-950',
-      sidebarFooterClass: 'bg-[#022C22]/75 border-amber-300/20',
-      sidebarSubtextClass: 'text-emerald-100/85',
-      loginHeroOverlayClass:
-        'bg-gradient-to-t from-[#022C22]/95 via-[#064E3B]/75 to-[#065F46]/45',
-      loginCardBorderClass: 'ring-1 ring-emerald-200/70',
-      loginTabActiveClass: 'bg-[#047857] text-white',
-      palette: {
-        primary: '#FBBF24',
-        secondary: '#34D399',
-        tertiary: '#FEF3C7',
-        light: '#FFFFFF',
-        accent: '#065F46',
-      },
-      routeCopy: buildGenericRouteCopy(
-        'Selamat Hari Raya Idul Fitri',
-        'Idul Fitri',
-        [
-          'bg-gradient-to-r from-[#064E3B] via-[#047857] to-[#065F46]',
-          'bg-gradient-to-r from-[#0F766E] via-[#059669] to-[#047857]',
-          'bg-gradient-to-r from-[#022C22] via-[#065F46] to-[#115E59]',
-          'bg-gradient-to-r from-[#047857] via-[#0D9488] to-[#064E3B]',
-          'bg-gradient-to-r from-[#064E3B] via-[#134E4A] to-[#022C22]',
-          'bg-gradient-to-r from-[#065F46] via-[#047857] to-[#0F766E]',
-          'bg-gradient-to-r from-[#022C22] via-[#047857] to-[#78350F]',
-        ],
-        'border-amber-300/40',
-        'Mohon Maaf Lahir dan Batin — Semoga penuh keberkahan & kemenangan.'
-      ),
-    };
+    return fromSpec('idulfitri') ?? getMonthlyTheme(dateInput);
   }
 
-  // 2. Idul Adha
+  // 2. Iduladha
   const idulAdha = IDUL_ADHA_DATES[year];
   const isAdhaHijri = hijri?.month === 12 && hijri.day >= 9 && hijri.day <= 12;
   if (isWithin(idulAdha, now, 1, 2) || (!idulAdha && isAdhaHijri)) {
+    return fromSpec('iduladha') ?? getMonthlyTheme(dateInput);
+  }
+
+  // 3. Hari Raya Natal (23–26 Des)
+  if (month === 12 && day >= 23 && day <= 26) {
+    return fromSpec('natal', { badgeOverride: `Natal ${year}` }) ?? getMonthlyTheme(dateInput);
+  }
+
+  // 4. Tahun Baru Masehi (27 Des – 3 Jan) — Dark mode biru malam + aksen emas + kembang api, variasi tiap tahun
+  if ((month === 12 && day >= 27) || (month === 1 && day <= 3)) {
+    const newYear = month === 12 ? year + 1 : year;
+    const isEve = month === 12;
+    const vIdx = getYearlyVariantIndex(newYear, 'newyear');
+    const nyBgs = [
+      'bg-gradient-to-r from-[#070E26] via-[#10215A] to-[#23104F]',
+      'bg-gradient-to-r from-[#050814] via-[#111C42] to-[#3B2606]',
+      'bg-gradient-to-r from-[#0A1128] via-[#1C2541] to-[#4A1C40]',
+      'bg-gradient-to-r from-[#030712] via-[#172554] to-[#1E1B4B]',
+    ];
+    const nySidebars = [
+      'bg-gradient-to-b from-[#070E26] via-[#131F52] to-[#1E103E]',
+      'bg-gradient-to-b from-[#050814] via-[#111C42] to-[#261804]',
+      'bg-gradient-to-b from-[#0A1128] via-[#1C2541] to-[#2C1026]',
+      'bg-gradient-to-b from-[#030712] via-[#0F172A] to-[#1E1B4B]',
+    ];
+    const nyFonts = ['cinzel', 'playfair', 'cinzel', 'righteous'];
     return {
-      id: `idul-adha-${year}`,
-      motif: 'iduladha',
-      yearLabel: String(year),
-      title: 'Selamat Hari Raya Idul Adha',
-      subtitle: 'Semangat keikhlasan, kepedulian, dan kebersamaan untuk keluarga besar TIKI PLW.',
-      badgeText: 'Idul Adha',
-      sidebarChip: 'Idul Adha',
-      bannerBgClass: 'bg-gradient-to-r from-[#134E4A] via-[#0F766E] to-[#115E59]',
-      bannerBorderClass: 'border-amber-300/40',
+      id: `tahun-baru-${newYear}-v${vIdx}`,
+      motif: 'newyear',
+      yearLabel: String(newYear),
+      title: isEve ? `Menyambut Tahun Baru ${newYear}` : `Selamat Tahun Baru ${newYear}`,
+      subtitle: 'Semoga tahun yang baru penuh semangat, kelancaran rezeki, dan pencapaian terbaik.',
+      badgeText: `Tahun Baru ${newYear}`,
+      sidebarChip: `Tahun Baru ${newYear}`,
+      bannerBgClass: nyBgs[vIdx],
+      bannerBorderClass: 'border-amber-300/45',
       titleClass: 'text-amber-200',
-      subtitleClass: 'text-teal-50/95',
-      badgeClass: 'bg-amber-300/20 text-amber-100 border border-amber-200/40',
-      accentGradientStyle: 'linear-gradient(90deg, #0D9488 0%, #FBBF24 50%, #0D9488 100%)',
-      sidebarBgClass: 'bg-gradient-to-b from-[#0F766E] via-[#115E59] to-[#042F2E]',
+      subtitleClass: 'text-blue-100/95',
+      badgeClass: 'bg-amber-300/20 text-amber-100 border border-amber-300/45',
+      accentGradientStyle:
+        'linear-gradient(90deg, #0040C0 0%, #FBBF24 45%, #FDE68A 65%, #DC2626 100%)',
+      sidebarBgClass: nySidebars[vIdx],
       sidebarActiveClass:
-        'bg-gradient-to-r from-amber-400 to-amber-300 text-teal-950 font-bold shadow-md',
-      sidebarActiveIconClass: 'text-teal-950',
-      sidebarFooterClass: 'bg-[#042F2E]/75 border-amber-200/20',
-      sidebarSubtextClass: 'text-teal-100/85',
+        'bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-400 text-[#0B193D] font-bold shadow-md shadow-amber-900/30',
+      sidebarActiveIconClass: 'text-[#0B193D]',
+      sidebarFooterClass: 'bg-[#050814]/85 border-amber-300/20',
+      sidebarSubtextClass: 'text-amber-100/80',
       loginHeroOverlayClass:
-        'bg-gradient-to-t from-[#042F2E]/95 via-[#0F766E]/75 to-[#134E4A]/45',
-      loginCardBorderClass: 'ring-1 ring-teal-200/70',
-      loginTabActiveClass: 'bg-[#0F766E] text-white',
+        'bg-gradient-to-t from-[#030712]/94 via-[#0A1A44]/74 to-[#1E103E]/48',
+      loginCardBorderClass: 'ring-1 ring-amber-200/75',
+      loginTabActiveClass: 'bg-[#0040C0] text-white',
       palette: {
         primary: '#FBBF24',
-        secondary: '#2DD4BF',
-        tertiary: '#FEF3C7',
-        light: '#FFFFFF',
-        accent: '#134E4A',
+        secondary: '#60A5FA',
+        tertiary: '#FDE68A',
+        light: '#FEF3C7',
+        accent: '#D97706',
+      },
+      isHoliday: true,
+      variantIndex: vIdx,
+      editionTag: `Edisi ${newYear}`,
+      fontStyle: nyFonts[vIdx],
+      riddle: {
+        question: 'Apa yang punya ribuan kota, pulau, dan negara, tapi tak punya satu pun jalan raya?',
+        answer: 'Peta! Seperti jaringan pengiriman TIKI yang siap menjangkau setiap titik hingga pelosok.',
+        hint: 'Biasanya dibuka sebelum kirim paket jauh.',
       },
       routeCopy: buildGenericRouteCopy(
-        'Selamat Hari Raya Idul Adha',
-        'Idul Adha',
+        isEve ? `Menyambut Tahun Baru ${newYear}` : `Selamat Tahun Baru ${newYear}`,
+        `Edisi ${newYear}`,
         [
-          'bg-gradient-to-r from-[#134E4A] via-[#0F766E] to-[#115E59]',
-          'bg-gradient-to-r from-[#0F766E] via-[#0D9488] to-[#042F2E]',
-          'bg-gradient-to-r from-[#042F2E] via-[#115E59] to-[#065F46]',
-          'bg-gradient-to-r from-[#0D9488] via-[#0F766E] to-[#134E4A]',
-          'bg-gradient-to-r from-[#042F2E] via-[#134E4A] to-[#0F766E]',
-          'bg-gradient-to-r from-[#115E59] via-[#0D9488] to-[#134E4A]',
-          'bg-gradient-to-r from-[#042F2E] via-[#0F766E] to-[#78350F]',
+          nyBgs[vIdx],
+          nyBgs[(vIdx + 1) % 4],
+          'bg-gradient-to-r from-[#172554] via-[#312E81] to-[#4C1D95]',
+          'bg-gradient-to-r from-[#082F49] via-[#0F4C81] to-[#1E1B4B]',
+          'bg-gradient-to-r from-[#111827] via-[#1E293B] to-[#451A03]',
+          'bg-gradient-to-r from-[#1E1B4B] via-[#3730A3] to-[#0C4A6E]',
+          'bg-gradient-to-r from-[#090F2B] via-[#312E81] to-[#78350F]',
         ],
-        'border-amber-300/35',
-        'Semangat berbagi, keikhlasan, dan kebersamaan dalam berkarya.'
+        'border-amber-300/45',
+        'Langkah baru, semangat baru, dan capaian finansial terbaik untuk PT. TIKI IRHANA BERKAH.'
       ),
     };
   }
 
-  // 3. Tahun Baru Imlek
-  if (isWithin(IMLEK_DATES[year], now, 4, 2)) {
+  // 5. Tahun Baru Imlek
+  if (isWithin(IMLEK_DATES[year], now, 3, 2)) {
+    const vIdx = getYearlyVariantIndex(year, 'imlek');
     return {
-      id: `imlek-${year}`,
+      id: `imlek-${year}-v${vIdx}`,
       motif: 'imlek',
       yearLabel: String(year),
       title: 'Gong Xi Fa Cai — Tahun Baru Imlek',
       subtitle: 'Semoga tahun baru membawa kesehatan, keberuntungan, dan kesuksesan berlimpah.',
-      badgeText: 'Edisi Imlek',
+      badgeText: `Imlek ${year}`,
       sidebarChip: 'Imlek',
-      bannerBgClass: 'bg-gradient-to-r from-[#7F1D1D] via-[#B91C1C] to-[#991B1B]',
+      bannerBgClass: vIdx % 2 === 0
+        ? 'bg-gradient-to-r from-[#7F1D1D] via-[#B91C1C] to-[#991B1B]'
+        : 'bg-gradient-to-r from-[#450A0A] via-[#991B1B] to-[#78350F]',
       bannerBorderClass: 'border-amber-300/45',
       titleClass: 'text-amber-200',
       subtitleClass: 'text-red-50/95',
@@ -937,7 +1029,7 @@ export function getActiveHolidayTheme(dateInput: Date = new Date()): HolidayThem
       sidebarFooterClass: 'bg-[#450A0A]/80 border-amber-300/25',
       sidebarSubtextClass: 'text-amber-100/85',
       loginHeroOverlayClass:
-        'bg-gradient-to-t from-[#450A0A]/95 via-[#991B1B]/75 to-[#7F1D1D]/45',
+        'bg-gradient-to-t from-[#450A0A]/92 via-[#991B1B]/72 to-[#7F1D1D]/45',
       loginCardBorderClass: 'ring-1 ring-amber-300/60',
       loginTabActiveClass: 'bg-[#B91C1C] text-white',
       palette: {
@@ -947,6 +1039,9 @@ export function getActiveHolidayTheme(dateInput: Date = new Date()): HolidayThem
         light: '#FFFFFF',
         accent: '#DC2626',
       },
+      isHoliday: true,
+      variantIndex: vIdx,
+      editionTag: `Edisi ${year}`,
       routeCopy: buildGenericRouteCopy(
         'Gong Xi Fa Cai — Tahun Baru Imlek',
         'Imlek',
@@ -965,68 +1060,40 @@ export function getActiveHolidayTheme(dateInput: Date = new Date()): HolidayThem
     };
   }
 
-  // 4. Hari Raya Nyepi
+  // 6. Hari Suci Nyepi
   if (isWithin(NYEPI_DATES[year], now, 1, 1)) {
-    return {
-      id: `nyepi-${year}`,
-      motif: 'nyepi',
-      yearLabel: String(year),
-      title: 'Selamat Hari Raya Nyepi',
-      subtitle: 'Selamat menjalankan Catur Brata Penyepian dalam ketenangan dan kedamaian.',
-      badgeText: 'Nyepi',
-      sidebarChip: 'Nyepi',
-      bannerBgClass: 'bg-gradient-to-r from-[#1E1B4B] via-[#312E81] to-[#1E1B4B]',
-      bannerBorderClass: 'border-amber-200/35',
-      titleClass: 'text-amber-200',
-      subtitleClass: 'text-indigo-100/95',
-      badgeClass: 'bg-amber-200/15 text-amber-100 border border-amber-200/35',
-      accentGradientStyle: 'linear-gradient(90deg, #4338CA 0%, #FBBF24 50%, #4338CA 100%)',
-      sidebarBgClass: 'bg-gradient-to-b from-[#1E1B4B] via-[#312E81] to-[#0F172A]',
-      sidebarActiveClass:
-        'bg-gradient-to-r from-amber-300 to-yellow-200 text-indigo-950 font-bold shadow-md',
-      sidebarActiveIconClass: 'text-indigo-950',
-      sidebarFooterClass: 'bg-[#0F172A]/80 border-amber-200/20',
-      sidebarSubtextClass: 'text-indigo-200/85',
-      loginHeroOverlayClass:
-        'bg-gradient-to-t from-[#0F172A]/95 via-[#1E1B4B]/80 to-[#312E81]/45',
-      loginCardBorderClass: 'ring-1 ring-indigo-200/70',
-      loginTabActiveClass: 'bg-[#3730A3] text-white',
-      palette: {
-        primary: '#FDE68A',
-        secondary: '#A5B4FC',
-        tertiary: '#FBBF24',
-        light: '#FFFFFF',
-        accent: '#312E81',
-      },
-      routeCopy: buildGenericRouteCopy(
-        'Selamat Hari Raya Nyepi',
-        'Nyepi',
-        [
-          'bg-gradient-to-r from-[#1E1B4B] via-[#312E81] to-[#0F172A]',
-          'bg-gradient-to-r from-[#312E81] via-[#3730A3] to-[#1E1B4B]',
-          'bg-gradient-to-r from-[#0F172A] via-[#1E1B4B] to-[#312E81]',
-          'bg-gradient-to-r from-[#1E1B4B] via-[#4338CA] to-[#1E1B4B]',
-          'bg-gradient-to-r from-[#0F172A] via-[#312E81] to-[#451A03]',
-          'bg-gradient-to-r from-[#312E81] via-[#1E1B4B] to-[#3730A3]',
-          'bg-gradient-to-r from-[#0F172A] via-[#312E81] to-[#1E1B4B]',
-        ],
-        'border-amber-200/35',
-        'Hening sejenak dalam kedamaian, harmoni, dan ketenangan batin.'
-      ),
-    };
+    return fromSpec('nyepi') ?? getMonthlyTheme(dateInput);
   }
 
-  // 5. Hari Raya Waisak
+  // 7. Wafat Yesus Kristus (Jumat Agung = Paskah - 2)
+  if (isWithin(jumatAgung, now, 0, 0)) {
+    return fromSpec('jumatagung') ?? getMonthlyTheme(dateInput);
+  }
+
+  // 8. Hari Raya Paskah
+  if (isWithin(paskah, now, 1, 1)) {
+    return fromSpec('paskah') ?? getMonthlyTheme(dateInput);
+  }
+
+  // 9. Kenaikan Yesus Kristus (Paskah + 39)
+  if (isWithin(kenaikanYesus, now, 0, 0)) {
+    return fromSpec('kenaikan') ?? getMonthlyTheme(dateInput);
+  }
+
+  // 10. Hari Raya Waisak
   if (isWithin(WAISAK_DATES[year], now, 1, 1)) {
+    const vIdx = getYearlyVariantIndex(year, 'waisak');
     return {
-      id: `waisak-${year}`,
+      id: `waisak-${year}-v${vIdx}`,
       motif: 'waisak',
       yearLabel: String(year),
       title: 'Selamat Hari Raya Waisak',
       subtitle: 'Semoga kebijaksanaan, cinta kasih, dan kedamaian senantiasa menyinari langkah kita.',
-      badgeText: 'Waisak',
+      badgeText: `Waisak ${year}`,
       sidebarChip: 'Waisak',
-      bannerBgClass: 'bg-gradient-to-r from-[#78350F] via-[#B45309] to-[#92400E]',
+      bannerBgClass: vIdx % 2 === 0
+        ? 'bg-gradient-to-r from-[#78350F] via-[#B45309] to-[#92400E]'
+        : 'bg-gradient-to-r from-[#451A03] via-[#92400E] to-[#B45309]',
       bannerBorderClass: 'border-amber-200/45',
       titleClass: 'text-amber-100',
       subtitleClass: 'text-amber-50/95',
@@ -1039,7 +1106,7 @@ export function getActiveHolidayTheme(dateInput: Date = new Date()): HolidayThem
       sidebarFooterClass: 'bg-[#451A03]/80 border-amber-200/20',
       sidebarSubtextClass: 'text-amber-100/85',
       loginHeroOverlayClass:
-        'bg-gradient-to-t from-[#451A03]/95 via-[#78350F]/75 to-[#B45309]/45',
+        'bg-gradient-to-t from-[#451A03]/92 via-[#78350F]/72 to-[#B45309]/45',
       loginCardBorderClass: 'ring-1 ring-amber-200/70',
       loginTabActiveClass: 'bg-[#B45309] text-white',
       palette: {
@@ -1049,6 +1116,9 @@ export function getActiveHolidayTheme(dateInput: Date = new Date()): HolidayThem
         light: '#FFFFFF',
         accent: '#B45309',
       },
+      isHoliday: true,
+      variantIndex: vIdx,
+      editionTag: `Edisi ${year}`,
       routeCopy: buildGenericRouteCopy(
         'Selamat Hari Raya Waisak',
         'Waisak',
@@ -1067,18 +1137,68 @@ export function getActiveHolidayTheme(dateInput: Date = new Date()): HolidayThem
     };
   }
 
-  // 6. HUT Kemerdekaan RI (17 Agustus)
-  if (month === 8 && day >= 10 && day <= 20) {
+  // 11. Hari Besar Islam lainnya (Tahun Baru Islam, Maulid, Isra Mikraj)
+  if (hijri?.month === 1 && hijri.day <= 2) {
+    return fromSpec('muharram') ?? getMonthlyTheme(dateInput);
+  }
+  if (hijri?.month === 3 && hijri.day >= 11 && hijri.day <= 13) {
+    return fromSpec('maulid') ?? getMonthlyTheme(dateInput);
+  }
+  if (hijri?.month === 7 && hijri.day >= 26 && hijri.day <= 28) {
+    return fromSpec('isramikraj') ?? getMonthlyTheme(dateInput);
+  }
+
+  // --- PRIORITY 2: Fixed National & International Holidays (incl. 1 September HUT TIKI!) ---
+  // Januari
+  if (month === 1 && day >= 9 && day <= 11) return fromSpec('tritura') ?? getMonthlyTheme(dateInput);
+  if (month === 1 && day >= 14 && day <= 16) return fromSpec('darmasamudra') ?? getMonthlyTheme(dateInput);
+  if (month === 1 && day >= 24 && day <= 26) return fromSpec('gizi') ?? getMonthlyTheme(dateInput);
+
+  // Februari
+  if (month === 2 && day >= 8 && day <= 10) return fromSpec('pers') ?? getMonthlyTheme(dateInput);
+  if (month === 2 && day >= 13 && day <= 15) return fromSpec('valentine') ?? getMonthlyTheme(dateInput);
+  if (month === 2 && day >= 19 && day <= 21) return fromSpec('pekerja') ?? getMonthlyTheme(dateInput);
+  if (month === 2 && day >= 27) return fromSpec('gizi', { badgeOverride: '28 Februari · Hari Gizi', chipOverride: 'Hari Gizi Nasional' }) ?? getMonthlyTheme(dateInput);
+
+  // April
+  if (month === 4 && day >= 20 && day <= 22) return fromSpec('kartini') ?? getMonthlyTheme(dateInput);
+
+  // Mei
+  if ((month === 4 && day === 30) || (month === 5 && day <= 2)) return fromSpec('buruh') ?? getMonthlyTheme(dateInput);
+  if (month === 5 && day >= 16 && day <= 18) return fromSpec('buku') ?? getMonthlyTheme(dateInput);
+  if (month === 5 && day >= 19 && day <= 21) return fromSpec('kebangkitan') ?? getMonthlyTheme(dateInput);
+  if (month === 5 && day >= 28 && day <= 30) return fromSpec('lansia') ?? getMonthlyTheme(dateInput);
+
+  // Juni
+  if ((month === 5 && day === 31) || (month === 6 && day <= 2)) return fromSpec('pancasila') ?? getMonthlyTheme(dateInput);
+  if (month === 6 && day >= 3 && day <= 4) return fromSpec('pasarmodal') ?? getMonthlyTheme(dateInput);
+  if (month === 6 && day >= 23 && day <= 25) return fromSpec('bidan') ?? getMonthlyTheme(dateInput);
+  if (month === 6 && day >= 28 && day <= 30) return fromSpec('keluarga') ?? getMonthlyTheme(dateInput);
+
+  // Juli
+  if (month === 7 && day >= 21 && day <= 23) return fromSpec('kejaksaan') ?? getMonthlyTheme(dateInput);
+
+  // Agustus
+  if (month === 8 && day >= 9 && day <= 11) return fromSpec('veteran') ?? getMonthlyTheme(dateInput);
+  if (month === 8 && day >= 13 && day <= 15) return fromSpec('pramuka') ?? getMonthlyTheme(dateInput);
+  if (month === 8 && day >= 16 && day <= 19) {
     const riAge = year - 1945;
+    const vIdx = getYearlyVariantIndex(year, 'hutri');
+    const hutBgs = [
+      'bg-gradient-to-r from-[#B91C1C] via-[#991B1B] to-[#7F1D1D]',
+      'bg-gradient-to-r from-[#991B1B] via-[#DC2626] to-[#450A0A]',
+      'bg-gradient-to-r from-[#DC2626] via-[#B91C1C] to-[#7F1D1D]',
+      'bg-gradient-to-r from-[#7F1D1D] via-[#B91C1C] to-[#991B1B]',
+    ];
     return {
-      id: `hut-ri-${year}`,
+      id: `hut-ri-${year}-v${vIdx}`,
       motif: 'hutri',
       yearLabel: `ke-${riAge}`,
       title: `Dirgahayu Republik Indonesia ke-${riAge}`,
       subtitle: 'Merdeka! Mari terus berkarya dan melayani sepenuh hati untuk kemajuan bersama.',
-      badgeText: '17 Agustus',
+      badgeText: `17 Agustus · RI ke-${riAge}`,
       sidebarChip: `HUT RI ke-${riAge}`,
-      bannerBgClass: 'bg-gradient-to-r from-[#B91C1C] via-[#991B1B] to-[#7F1D1D]',
+      bannerBgClass: hutBgs[vIdx],
       bannerBorderClass: 'border-white/35',
       titleClass: 'text-white',
       subtitleClass: 'text-red-50/95',
@@ -1091,7 +1211,7 @@ export function getActiveHolidayTheme(dateInput: Date = new Date()): HolidayThem
       sidebarFooterClass: 'bg-[#450A0A]/80 border-white/20',
       sidebarSubtextClass: 'text-red-100/85',
       loginHeroOverlayClass:
-        'bg-gradient-to-t from-[#450A0A]/95 via-[#991B1B]/72 to-[#DC2626]/40',
+        'bg-gradient-to-t from-[#450A0A]/92 via-[#991B1B]/70 to-[#DC2626]/42',
       loginCardBorderClass: 'ring-1 ring-red-200/80',
       loginTabActiveClass: 'bg-[#DC2626] text-white',
       palette: {
@@ -1101,11 +1221,14 @@ export function getActiveHolidayTheme(dateInput: Date = new Date()): HolidayThem
         light: '#FFFFFF',
         accent: '#DC2626',
       },
+      isHoliday: true,
+      variantIndex: vIdx,
+      editionTag: `ke-${riAge}`,
       routeCopy: buildGenericRouteCopy(
         `Dirgahayu RI ke-${riAge}`,
-        '17 Agustus',
+        `17 Agustus`,
         [
-          'bg-gradient-to-r from-[#B91C1C] via-[#DC2626] to-[#7F1D1D]',
+          hutBgs[vIdx],
           'bg-gradient-to-r from-[#991B1B] via-[#B91C1C] to-[#450A0A]',
           'bg-gradient-to-r from-[#7F1D1D] via-[#991B1B] to-[#1E3A8A]',
           'bg-gradient-to-r from-[#DC2626] via-[#991B1B] to-[#7F1D1D]',
@@ -1119,382 +1242,42 @@ export function getActiveHolidayTheme(dateInput: Date = new Date()): HolidayThem
     };
   }
 
-  // 7. Hari Ibu (22 Des)
-  if (month === 12 && day >= 21 && day <= 22) {
-    return {
-      id: `hari-ibu-${year}`,
-      motif: 'hariibu',
-      yearLabel: String(year),
-      title: 'Selamat Hari Ibu',
-      subtitle: 'Terima kasih atas kasih sayang, doa, dan dedikasi tanpa batas para ibu hebat.',
-      badgeText: 'Hari Ibu',
-      sidebarChip: 'Hari Ibu',
-      bannerBgClass: 'bg-gradient-to-r from-[#831843] via-[#BE185D] to-[#9D174D]',
-      bannerBorderClass: 'border-pink-200/40',
-      titleClass: 'text-pink-100',
-      subtitleClass: 'text-pink-50/95',
-      badgeClass: 'bg-white/15 text-pink-50 border border-pink-200/40',
-      accentGradientStyle: 'linear-gradient(90deg, #EC4899 0%, #FDE68A 50%, #EC4899 100%)',
-      sidebarBgClass: 'bg-gradient-to-b from-[#9D174D] via-[#831843] to-[#500724]',
-      sidebarActiveClass:
-        'bg-gradient-to-r from-pink-200 to-rose-100 text-pink-950 font-bold shadow-md',
-      sidebarActiveIconClass: 'text-pink-900',
-      sidebarFooterClass: 'bg-[#500724]/80 border-pink-200/20',
-      sidebarSubtextClass: 'text-pink-100/85',
-      loginHeroOverlayClass:
-        'bg-gradient-to-t from-[#500724]/95 via-[#9D174D]/72 to-[#BE185D]/40',
-      loginCardBorderClass: 'ring-1 ring-pink-200/70',
-      loginTabActiveClass: 'bg-[#BE185D] text-white',
-      palette: {
-        primary: '#FBCFE8',
-        secondary: '#FDE68A',
-        tertiary: '#F472B6',
-        light: '#FFFFFF',
-        accent: '#BE185D',
-      },
-      routeCopy: buildGenericRouteCopy(
-        'Selamat Hari Ibu',
-        'Hari Ibu',
-        [
-          'bg-gradient-to-r from-[#831843] via-[#BE185D] to-[#9D174D]',
-          'bg-gradient-to-r from-[#9D174D] via-[#DB2777] to-[#831843]',
-          'bg-gradient-to-r from-[#500724] via-[#831843] to-[#9D174D]',
-          'bg-gradient-to-r from-[#BE185D] via-[#9D174D] to-[#500724]',
-          'bg-gradient-to-r from-[#500724] via-[#9D174D] to-[#831843]',
-          'bg-gradient-to-r from-[#9D174D] via-[#BE185D] to-[#500724]',
-          'bg-gradient-to-r from-[#831843] via-[#BE185D] to-[#4C0519]',
-        ],
-        'border-pink-200/40',
-        'Penghargaan setinggi-tingginya untuk cinta & kekuatan para ibu.'
-      ),
-    };
+  // September — 1 September HUT TIKI Nasional (berdiri 1 September 1970)!
+  if ((month === 8 && day >= 30) || (month === 9 && day <= 3)) {
+    const tikiAge = Math.max(1, year - 1970);
+    const officialTagline = HUT_TIKI_YEARLY_THEMES[year];
+    return (
+      fromSpec('hut_tiki', {
+        titleOverride: officialTagline
+          ? `HUT TIKI ke-${tikiAge} — "${officialTagline}"`
+          : `Dirgahayu TIKI ke-${tikiAge}`,
+        badgeOverride: `1 Sep · HUT TIKI ke-${tikiAge}`,
+        chipOverride: `HUT TIKI ke-${tikiAge}`,
+        yearLabelOverride: `${tikiAge}th`,
+      }) ?? getMonthlyTheme(dateInput)
+    );
   }
+  if (month === 9 && day >= 16 && day <= 18) return fromSpec('pmi') ?? getMonthlyTheme(dateInput);
+  if (month === 9 && day >= 23 && day <= 25) return fromSpec('tani') ?? getMonthlyTheme(dateInput);
 
-  // 8. Hari Raya Natal (23–26 Des)
-  if (month === 12 && day >= 23 && day <= 26) {
-    return {
-      id: `natal-${year}`,
-      motif: 'natal',
-      yearLabel: String(year),
-      title: 'Selamat Hari Raya Natal',
-      subtitle: 'Semoga damai, sukacita, dan kehangatan senantiasa menyertai Anda dan keluarga.',
-      badgeText: 'Edisi Natal',
-      sidebarChip: 'Edisi Natal',
-      bannerBgClass: 'bg-gradient-to-r from-[#14532D] via-[#166534] to-[#7F1D1D]',
-      bannerBorderClass: 'border-amber-200/40',
-      titleClass: 'text-amber-200',
-      subtitleClass: 'text-emerald-50/95',
-      badgeClass: 'bg-red-500/30 text-amber-100 border border-amber-200/40',
-      accentGradientStyle: 'linear-gradient(90deg, #15803D 0%, #FBBF24 50%, #DC2626 100%)',
-      sidebarBgClass: 'bg-gradient-to-b from-[#14532D] via-[#166534] to-[#052E16]',
-      sidebarActiveClass:
-        'bg-gradient-to-r from-red-600 to-rose-600 text-white font-bold shadow-md ring-1 ring-amber-200/50',
-      sidebarActiveIconClass: 'text-amber-200',
-      sidebarFooterClass: 'bg-[#052E16]/80 border-amber-200/20',
-      sidebarSubtextClass: 'text-emerald-100/85',
-      loginHeroOverlayClass:
-        'bg-gradient-to-t from-[#052E16]/95 via-[#14532D]/78 to-[#7F1D1D]/45',
-      loginCardBorderClass: 'ring-1 ring-emerald-200/70',
-      loginTabActiveClass: 'bg-[#15803D] text-white',
-      palette: {
-        primary: '#FDE68A',
-        secondary: '#4ADE80',
-        tertiary: '#FCA5A5',
-        light: '#FFFFFF',
-        accent: '#DC2626',
-      },
-      routeCopy: buildGenericRouteCopy(
-        'Selamat Hari Raya Natal',
-        'Natal',
-        [
-          'bg-gradient-to-r from-[#14532D] via-[#166534] to-[#7F1D1D]',
-          'bg-gradient-to-r from-[#052E16] via-[#15803D] to-[#14532D]',
-          'bg-gradient-to-r from-[#7F1D1D] via-[#991B1B] to-[#14532D]',
-          'bg-gradient-to-r from-[#166534] via-[#14532D] to-[#052E16]',
-          'bg-gradient-to-r from-[#052E16] via-[#14532D] to-[#7F1D1D]',
-          'bg-gradient-to-r from-[#15803D] via-[#166534] to-[#991B1B]',
-          'bg-gradient-to-r from-[#14532D] via-[#7F1D1D] to-[#052E16]',
-        ],
-        'border-amber-200/40',
-        'Damai, sukacita, dan kehangatan menyertai kita semua.'
-      ),
-    };
-  }
-
-  // 9. Tahun Baru (27 Des – 3 Jan) — Active right now (2026-12-27 -> Tahun Baru 2027)
-  if ((month === 12 && day >= 27) || (month === 1 && day <= 3)) {
-    const newYear = month === 12 ? year + 1 : year;
-    const isEve = month === 12;
-    return {
-      id: `tahun-baru-${newYear}`,
-      motif: 'newyear',
-      yearLabel: String(newYear),
-      title: isEve ? `Menyambut Tahun Baru ${newYear}` : `Selamat Tahun Baru ${newYear}`,
-      subtitle: 'Semoga tahun yang baru penuh semangat, kelancaran rezeki, dan pencapaian terbaik.',
-      badgeText: `Tahun Baru ${newYear}`,
-      sidebarChip: `Tahun Baru ${newYear}`,
-      bannerBgClass: 'bg-gradient-to-r from-[#0A1A44] via-[#172B6E] to-[#2E1065]',
-      bannerBorderClass: 'border-amber-300/45',
-      titleClass: 'text-amber-200',
-      subtitleClass: 'text-blue-100/95',
-      badgeClass: 'bg-amber-300/20 text-amber-100 border border-amber-300/45',
-      accentGradientStyle:
-        'linear-gradient(90deg, #0040C0 0%, #38BDF8 25%, #FBBF24 52%, #FDE68A 68%, #DC2626 100%)',
-      sidebarBgClass: 'bg-gradient-to-b from-[#0C1D4A] via-[#131F52] to-[#1E103E]',
-      sidebarActiveClass:
-        'bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-400 text-[#0B193D] font-bold shadow-md shadow-amber-900/30',
-      sidebarActiveIconClass: 'text-[#0B193D]',
-      sidebarFooterClass: 'bg-[#090F26]/80 border-amber-300/20',
-      sidebarSubtextClass: 'text-amber-100/80',
-      loginHeroOverlayClass:
-        'bg-gradient-to-t from-[#090F2B]/95 via-[#132158]/78 to-[#2E1065]/45',
-      loginCardBorderClass: 'ring-1 ring-amber-200/75',
-      loginTabActiveClass: 'bg-[#0040C0] text-white',
-      palette: {
-        primary: '#FBBF24',
-        secondary: '#60A5FA',
-        tertiary: '#F472B6',
-        light: '#FEF3C7',
-        accent: '#34D399',
-      },
-      isHoliday: true,
-      riddle: {
-        question: 'Apa yang punya ribuan kota, pulau, dan negara, tapi tak punya satu pun jalan raya?',
-        answer: 'Peta! Seperti jaringan pengiriman TIKI yang siap menjangkau setiap titik hingga pelosok.',
-        hint: 'Biasanya dibuka sebelum kirim paket jauh.',
-      },
-      routeCopy: {
-        dashboard: {
-          tag: `Edisi Spesial · ${newYear}`,
-          title: isEve ? `Menyambut Tahun Baru ${newYear}` : `Selamat Tahun Baru ${newYear}`,
-          subtitle: 'Langkah baru, semangat baru, dan capaian finansial terbaik untuk PT. TIKI IRHANA BERKAH.',
-          bgClass: 'bg-gradient-to-r from-[#0A1944] via-[#1D3587] to-[#3B0764]',
-          borderClass: 'border-amber-300/45',
-        },
-        daily: {
-          tag: `Catatan Akhir Tahun`,
-          title: isEve ? `Tutup Buku Harian Menuju ${newYear}` : `Awal Hari Pertama di ${newYear}`,
-          subtitle: 'Merapikan setiap transaksi harian agar transisi tahun berjalan mulus & akurat.',
-          bgClass: 'bg-gradient-to-r from-[#0F244F] via-[#0B4A8B] to-[#1E1B4B]',
-          borderClass: 'border-sky-300/40',
-        },
-        utang: {
-          tag: `Catatan Bersih · ${newYear}`,
-          title: `Berbenah Utang Menuju ${newYear}`,
-          subtitle: 'Pantau pinjaman dan pelunasan dengan tertib agar langkah ke tahun baru terasa ringan.',
-          bgClass: 'bg-gradient-to-r from-[#0F2942] via-[#115E59] to-[#1E1B4B]',
-          borderClass: 'border-teal-300/40',
-        },
-        corporate: {
-          tag: `Sinergi Mitra · ${newYear}`,
-          title: `Kemitraan Corporate Melesat di ${newYear}`,
-          subtitle: 'Pelayanan makin cepat, barcode akurat, dan hubungan bisnis makin erat bersama mitra.',
-          bgClass: 'bg-gradient-to-r from-[#172554] via-[#312E81] to-[#4C1D95]',
-          borderClass: 'border-violet-300/40',
-        },
-        sub_agen: {
-          tag: `Jaringan Sulteng · ${newYear}`,
-          title: `Rute Sub Agen Bersinar di ${newYear}`,
-          subtitle: 'Palu terhubung dengan 11 Sub Agen — melangkah serentak menyambut tahun penuh berkah.',
-          bgClass: 'bg-gradient-to-r from-[#082F49] via-[#0F4C81] to-[#1E1B4B]',
-          borderClass: 'border-cyan-300/40',
-        },
-        khusus: {
-          tag: `Pos Strategis · ${newYear}`,
-          title: `Komitmen & Amanah ${newYear}`,
-          subtitle: 'Perencanaan operasional matang untuk menjaga ketahanan finansial cabang sepanjang tahun.',
-          bgClass: 'bg-gradient-to-r from-[#111827] via-[#1E293B] to-[#451A03]',
-          borderClass: 'border-amber-400/45',
-        },
-        monthly: {
-          tag: `Kilas Bulan · ${newYear}`,
-          title: isEve ? `Garis Finish Desember ${year}` : `Lembaran Awal Januari ${newYear}`,
-          subtitle: 'Setiap hari adalah batu loncatan menuju target bulanan yang semakin gemilang.',
-          bgClass: 'bg-gradient-to-r from-[#1E1B4B] via-[#3730A3] to-[#0C4A6E]',
-          borderClass: 'border-indigo-300/40',
-        },
-        annual: {
-          tag: `Kaleidoskop · ${year} → ${newYear}`,
-          title: `Puncak Perjalanan ${year} & Visi Emas ${newYear}`,
-          subtitle: 'Merayakan kerja keras sepanjang tahun dan siap mencetak rekor baru di tahun mendatang.',
-          bgClass: 'bg-gradient-to-r from-[#090F2B] via-[#312E81] to-[#78350F]',
-          borderClass: 'border-amber-300/50',
-        },
-      },
-    };
-  }
-
-  // 10. Ramadhan
-  if (hijri?.month === 9 && hijri.day >= 1 && hijri.day <= 27) {
-    return {
-      id: `ramadhan-${year}`,
-      motif: 'ramadhan',
-      yearLabel: String(year),
-      title: 'Marhaban ya Ramadhan',
-      subtitle: 'Selamat menunaikan ibadah puasa. Semoga penuh berkah, kelancaran, dan kebaikan.',
-      badgeText: `Ramadhan ke-${hijri.day}`,
-      sidebarChip: `Ramadhan`,
-      bannerBgClass: 'bg-gradient-to-r from-[#064E3B] via-[#065F46] to-[#0F3D3E]',
-      bannerBorderClass: 'border-amber-300/35',
-      titleClass: 'text-amber-200',
-      subtitleClass: 'text-emerald-50/95',
-      badgeClass: 'bg-amber-300/20 text-amber-100 border border-amber-200/35',
-      accentGradientStyle: 'linear-gradient(90deg, #047857 0%, #FBBF24 50%, #047857 100%)',
-      sidebarBgClass: 'bg-gradient-to-b from-[#064E3B] via-[#0F3D3E] to-[#022C22]',
-      sidebarActiveClass:
-        'bg-gradient-to-r from-amber-300 to-yellow-200 text-emerald-950 font-bold shadow-md',
-      sidebarActiveIconClass: 'text-emerald-950',
-      sidebarFooterClass: 'bg-[#022C22]/80 border-amber-200/20',
-      sidebarSubtextClass: 'text-emerald-100/85',
-      loginHeroOverlayClass:
-        'bg-gradient-to-t from-[#022C22]/95 via-[#064E3B]/75 to-[#0F3D3E]/45',
-      loginCardBorderClass: 'ring-1 ring-emerald-200/70',
-      loginTabActiveClass: 'bg-[#047857] text-white',
-      palette: {
-        primary: '#FDE68A',
-        secondary: '#34D399',
-        tertiary: '#FBBF24',
-        light: '#FFFFFF',
-        accent: '#047857',
-      },
-      routeCopy: buildGenericRouteCopy(
-        'Marhaban ya Ramadhan',
-        `Ramadhan`,
-        [
-          'bg-gradient-to-r from-[#064E3B] via-[#065F46] to-[#0F3D3E]',
-          'bg-gradient-to-r from-[#0F3D3E] via-[#047857] to-[#022C22]',
-          'bg-gradient-to-r from-[#022C22] via-[#065F46] to-[#134E4A]',
-          'bg-gradient-to-r from-[#047857] via-[#0F766E] to-[#064E3B]',
-          'bg-gradient-to-r from-[#022C22] via-[#0F3D3E] to-[#065F46]',
-          'bg-gradient-to-r from-[#065F46] via-[#047857] to-[#115E59]',
-          'bg-gradient-to-r from-[#022C22] via-[#064E3B] to-[#78350F]',
-        ],
-        'border-amber-300/35',
-        'Semoga setiap langkah dan ibadah di bulan suci ini penuh berkah.'
-      ),
-    };
-  }
-
-  // 11. Paskah
-  if (isWithin(PASKAH_DATES[year], now, 2, 1)) {
-    return {
-      id: `paskah-${year}`,
-      motif: 'paskah',
-      yearLabel: String(year),
-      title: 'Selamat Hari Raya Paskah',
-      subtitle: 'Damai dan pengharapan baru untuk seluruh rekan dan keluarga.',
-      badgeText: 'Paskah',
-      sidebarChip: 'Paskah',
-      bannerBgClass: 'bg-gradient-to-r from-[#4C1D95] via-[#6D28D9] to-[#4338CA]',
-      bannerBorderClass: 'border-amber-200/40',
-      titleClass: 'text-amber-100',
-      subtitleClass: 'text-violet-100/95',
-      badgeClass: 'bg-white/15 text-violet-50 border border-white/30',
-      accentGradientStyle: 'linear-gradient(90deg, #8B5CF6 0%, #FDE68A 50%, #38BDF8 100%)',
-      sidebarBgClass: 'bg-gradient-to-b from-[#4C1D95] via-[#3730A3] to-[#1E1B4B]',
-      sidebarActiveClass: 'bg-amber-200 text-indigo-950 font-bold shadow-md',
-      sidebarActiveIconClass: 'text-indigo-950',
-      sidebarFooterClass: 'bg-[#1E1B4B]/80 border-white/20',
-      sidebarSubtextClass: 'text-violet-100/85',
-      loginHeroOverlayClass:
-        'bg-gradient-to-t from-[#1E1B4B]/95 via-[#4C1D95]/75 to-[#6D28D9]/40',
-      loginCardBorderClass: 'ring-1 ring-violet-200/70',
-      loginTabActiveClass: 'bg-[#6D28D9] text-white',
-      palette: {
-        primary: '#FDE68A',
-        secondary: '#C4B5FD',
-        tertiary: '#7DD3FC',
-        light: '#FFFFFF',
-        accent: '#6D28D9',
-      },
-      routeCopy: buildGenericRouteCopy(
-        'Selamat Hari Raya Paskah',
-        'Paskah',
-        [
-          'bg-gradient-to-r from-[#4C1D95] via-[#6D28D9] to-[#4338CA]',
-          'bg-gradient-to-r from-[#3730A3] via-[#5B21B6] to-[#1E1B4B]',
-          'bg-gradient-to-r from-[#1E1B4B] via-[#4C1D95] to-[#0C4A6E]',
-          'bg-gradient-to-r from-[#5B21B6] via-[#4338CA] to-[#312E81]',
-          'bg-gradient-to-r from-[#1E1B4B] via-[#3730A3] to-[#4C1D95]',
-          'bg-gradient-to-r from-[#4C1D95] via-[#4338CA] to-[#1E1B4B]',
-          'bg-gradient-to-r from-[#1E1B4B] via-[#6D28D9] to-[#0F766E]',
-        ],
-        'border-amber-200/35',
-        'Damai, sukacita, dan pengharapan baru menyertai kita semua.'
-      ),
-    };
-  }
-
-  // 12. Hari Besar Islam Lainnya
-  const islamicMeta =
-    hijri?.month === 1 && hijri.day <= 2
-      ? { id: `muharram-${year}`, title: 'Selamat Tahun Baru Islam', badge: '1 Muharram' }
-      : hijri?.month === 3 && hijri.day >= 11 && hijri.day <= 13
-        ? { id: `maulid-${year}`, title: 'Maulid Nabi Muhammad SAW', badge: 'Maulid Nabi' }
-        : hijri?.month === 7 && hijri.day >= 26 && hijri.day <= 28
-          ? { id: `isra-miraj-${year}`, title: "Isra Mi'raj Nabi Muhammad SAW", badge: "Isra Mi'raj" }
-          : null;
-
-  if (islamicMeta) {
-    return {
-      id: islamicMeta.id,
-      motif: 'islami',
-      yearLabel: String(year),
-      title: islamicMeta.title,
-      subtitle: 'Semoga keberkahan, kedamaian, dan amanah senantiasa menyertai langkah kita.',
-      badgeText: islamicMeta.badge,
-      sidebarChip: islamicMeta.badge,
-      bannerBgClass: 'bg-gradient-to-r from-[#0F766E] via-[#047857] to-[#134E4A]',
-      bannerBorderClass: 'border-amber-300/40',
-      titleClass: 'text-amber-200',
-      subtitleClass: 'text-emerald-50/95',
-      badgeClass: 'bg-amber-300/20 text-amber-100 border border-amber-200/35',
-      accentGradientStyle: 'linear-gradient(90deg, #0D9488 0%, #FBBF24 50%, #059669 100%)',
-      sidebarBgClass: 'bg-gradient-to-b from-[#0F766E] via-[#065F46] to-[#042F2E]',
-      sidebarActiveClass: 'bg-amber-300 text-teal-950 font-bold shadow-md',
-      sidebarActiveIconClass: 'text-teal-950',
-      sidebarFooterClass: 'bg-[#042F2E]/80 border-amber-200/20',
-      sidebarSubtextClass: 'text-teal-100/85',
-      loginHeroOverlayClass:
-        'bg-gradient-to-t from-[#042F2E]/95 via-[#0F766E]/75 to-[#065F46]/45',
-      loginCardBorderClass: 'ring-1 ring-teal-200/70',
-      loginTabActiveClass: 'bg-[#0F766E] text-white',
-      palette: {
-        primary: '#FDE68A',
-        secondary: '#2DD4BF',
-        tertiary: '#FEF3C7',
-        light: '#FFFFFF',
-        accent: '#0D9488',
-      },
-      routeCopy: buildGenericRouteCopy(
-        islamicMeta.title,
-        islamicMeta.badge,
-        [
-          'bg-gradient-to-r from-[#0F766E] via-[#047857] to-[#134E4A]',
-          'bg-gradient-to-r from-[#065F46] via-[#0D9488] to-[#042F2E]',
-          'bg-gradient-to-r from-[#042F2E] via-[#0F766E] to-[#1E3A8A]',
-          'bg-gradient-to-r from-[#0D9488] via-[#059669] to-[#134E4A]',
-          'bg-gradient-to-r from-[#042F2E] via-[#134E4A] to-[#065F46]',
-          'bg-gradient-to-r from-[#0F766E] via-[#065F46] to-[#042F2E]',
-          'bg-gradient-to-r from-[#042F2E] via-[#047857] to-[#78350F]',
-        ],
-        'border-amber-300/35',
-        'Semoga keberkahan dan semangat amanah selalu menyertai kita.'
-      ),
-    };
-  }
-
-  // 13. Hari Sumpah Pemuda (28 Okt)
+  // Oktober
+  if ((month === 9 && day === 30) || (month === 10 && day === 1)) return fromSpec('kesaktian') ?? getMonthlyTheme(dateInput);
+  if (month === 10 && day >= 2 && day <= 3) return fromSpec('batik') ?? getMonthlyTheme(dateInput);
+  if (month === 10 && day >= 4 && day <= 6) return fromSpec('tni') ?? getMonthlyTheme(dateInput);
+  if (month === 10 && day >= 23 && day <= 25) return fromSpec('dokter') ?? getMonthlyTheme(dateInput);
   if (month === 10 && day >= 27 && day <= 29) {
+    const vIdx = getYearlyVariantIndex(year, 'sumpahpemuda');
     return {
-      id: `sumpah-pemuda-${year}`,
+      id: `sumpah-pemuda-${year}-v${vIdx}`,
       motif: 'sumpahpemuda',
       yearLabel: String(year),
       title: 'Selamat Hari Sumpah Pemuda',
       subtitle: 'Satu Nusa, Satu Bangsa, Satu Bahasa — semangat bersatu untuk terus maju.',
-      badgeText: '28 Oktober',
+      badgeText: `28 Oktober ${year}`,
       sidebarChip: 'Sumpah Pemuda',
-      bannerBgClass: 'bg-gradient-to-r from-[#7F1D1D] via-[#991B1B] to-[#1E3A8A]',
+      bannerBgClass: vIdx % 2 === 0
+        ? 'bg-gradient-to-r from-[#7F1D1D] via-[#991B1B] to-[#1E3A8A]'
+        : 'bg-gradient-to-r from-[#1E3A8A] via-[#7F1D1D] to-[#B45309]',
       bannerBorderClass: 'border-amber-300/40',
       titleClass: 'text-amber-200',
       subtitleClass: 'text-red-50/95',
@@ -1506,7 +1289,7 @@ export function getActiveHolidayTheme(dateInput: Date = new Date()): HolidayThem
       sidebarFooterClass: 'bg-[#0F172A]/80 border-amber-200/20',
       sidebarSubtextClass: 'text-red-100/85',
       loginHeroOverlayClass:
-        'bg-gradient-to-t from-[#1E1B4B]/95 via-[#7F1D1D]/72 to-[#1E3A8A]/45',
+        'bg-gradient-to-t from-[#1E1B4B]/92 via-[#7F1D1D]/70 to-[#1E3A8A]/45',
       loginCardBorderClass: 'ring-1 ring-amber-200/70',
       loginTabActiveClass: 'bg-[#991B1B] text-white',
       palette: {
@@ -1516,6 +1299,9 @@ export function getActiveHolidayTheme(dateInput: Date = new Date()): HolidayThem
         light: '#FFFFFF',
         accent: '#DC2626',
       },
+      isHoliday: true,
+      variantIndex: vIdx,
+      editionTag: `Edisi ${year}`,
       routeCopy: buildGenericRouteCopy(
         'Selamat Hari Sumpah Pemuda',
         '28 Oktober',
@@ -1534,17 +1320,20 @@ export function getActiveHolidayTheme(dateInput: Date = new Date()): HolidayThem
     };
   }
 
-  // 14. Hari Pahlawan (10 Nov)
+  // November
   if (month === 11 && day >= 9 && day <= 11) {
+    const vIdx = getYearlyVariantIndex(year, 'pahlawan');
     return {
-      id: `hari-pahlawan-${year}`,
+      id: `hari-pahlawan-${year}-v${vIdx}`,
       motif: 'pahlawan',
       yearLabel: String(year),
       title: 'Selamat Hari Pahlawan',
       subtitle: 'Mengenang jasa para pahlawan dan meneruskan semangat pengabdian dalam berkarya.',
-      badgeText: '10 November',
+      badgeText: `10 November ${year}`,
       sidebarChip: 'Hari Pahlawan',
-      bannerBgClass: 'bg-gradient-to-r from-[#451A03] via-[#9A3412] to-[#7F1D1D]',
+      bannerBgClass: vIdx % 2 === 0
+        ? 'bg-gradient-to-r from-[#451A03] via-[#9A3412] to-[#7F1D1D]'
+        : 'bg-gradient-to-r from-[#1C1917] via-[#7C2D12] to-[#991B1B]',
       bannerBorderClass: 'border-amber-300/40',
       titleClass: 'text-amber-200',
       subtitleClass: 'text-amber-50/95',
@@ -1556,7 +1345,7 @@ export function getActiveHolidayTheme(dateInput: Date = new Date()): HolidayThem
       sidebarFooterClass: 'bg-[#1C1917]/80 border-amber-300/20',
       sidebarSubtextClass: 'text-amber-100/85',
       loginHeroOverlayClass:
-        'bg-gradient-to-t from-[#1C1917]/95 via-[#7C2D12]/72 to-[#9A3412]/40',
+        'bg-gradient-to-t from-[#1C1917]/92 via-[#7C2D12]/70 to-[#9A3412]/40',
       loginCardBorderClass: 'ring-1 ring-amber-200/70',
       loginTabActiveClass: 'bg-[#9A3412] text-white',
       palette: {
@@ -1566,6 +1355,9 @@ export function getActiveHolidayTheme(dateInput: Date = new Date()): HolidayThem
         light: '#FEF3C7',
         accent: '#DC2626',
       },
+      isHoliday: true,
+      variantIndex: vIdx,
+      editionTag: `Edisi ${year}`,
       routeCopy: buildGenericRouteCopy(
         'Selamat Hari Pahlawan',
         '10 November',
@@ -1582,6 +1374,78 @@ export function getActiveHolidayTheme(dateInput: Date = new Date()): HolidayThem
         'Meneruskan semangat juang dan dedikasi terbaik dalam berkarya.'
       ),
     };
+  }
+  if (month === 11 && day >= 24 && day <= 26) return fromSpec('guru') ?? getMonthlyTheme(dateInput);
+
+  // Desember — Hari Ibu (21–22 Des)
+  if (month === 12 && day >= 21 && day <= 22) {
+    const vIdx = getYearlyVariantIndex(year, 'hariibu');
+    return {
+      id: `hari-ibu-${year}-v${vIdx}`,
+      motif: 'hariibu',
+      yearLabel: String(year),
+      title: 'Selamat Hari Ibu',
+      subtitle: 'Terima kasih atas kasih sayang, doa, dan dedikasi tanpa batas para ibu hebat.',
+      badgeText: `Hari Ibu ${year}`,
+      sidebarChip: 'Hari Ibu',
+      bannerBgClass: vIdx % 2 === 0
+        ? 'bg-gradient-to-r from-[#831843] via-[#BE185D] to-[#9D174D]'
+        : 'bg-gradient-to-r from-[#500724] via-[#9D174D] to-[#BE123C]',
+      bannerBorderClass: 'border-pink-200/40',
+      titleClass: 'text-pink-100',
+      subtitleClass: 'text-pink-50/95',
+      badgeClass: 'bg-white/15 text-pink-50 border border-pink-200/40',
+      accentGradientStyle: 'linear-gradient(90deg, #EC4899 0%, #FDE68A 50%, #EC4899 100%)',
+      sidebarBgClass: 'bg-gradient-to-b from-[#9D174D] via-[#831843] to-[#500724]',
+      sidebarActiveClass:
+        'bg-gradient-to-r from-pink-200 to-rose-100 text-pink-950 font-bold shadow-md',
+      sidebarActiveIconClass: 'text-pink-900',
+      sidebarFooterClass: 'bg-[#500724]/80 border-pink-200/20',
+      sidebarSubtextClass: 'text-pink-100/85',
+      loginHeroOverlayClass:
+        'bg-gradient-to-t from-[#500724]/92 via-[#9D174D]/70 to-[#BE185D]/40',
+      loginCardBorderClass: 'ring-1 ring-pink-200/70',
+      loginTabActiveClass: 'bg-[#BE185D] text-white',
+      palette: {
+        primary: '#FBCFE8',
+        secondary: '#FDE68A',
+        tertiary: '#F472B6',
+        light: '#FFFFFF',
+        accent: '#BE185D',
+      },
+      isHoliday: true,
+      variantIndex: vIdx,
+      editionTag: `Edisi ${year}`,
+      routeCopy: buildGenericRouteCopy(
+        'Selamat Hari Ibu',
+        'Hari Ibu',
+        [
+          'bg-gradient-to-r from-[#831843] via-[#BE185D] to-[#9D174D]',
+          'bg-gradient-to-r from-[#9D174D] via-[#DB2777] to-[#831843]',
+          'bg-gradient-to-r from-[#500724] via-[#831843] to-[#9D174D]',
+          'bg-gradient-to-r from-[#BE185D] via-[#9D174D] to-[#500724]',
+          'bg-gradient-to-r from-[#500724] via-[#9D174D] to-[#831843]',
+          'bg-gradient-to-r from-[#9D174D] via-[#BE185D] to-[#500724]',
+          'bg-gradient-to-r from-[#831843] via-[#BE185D] to-[#4C0519]',
+        ],
+        'border-pink-200/40',
+        'Penghargaan setinggi-tingginya untuk cinta & kekuatan para ibu.'
+      ),
+    };
+  }
+
+  // --- PRIORITY 3: Full 1-Month Ramadhan (incl. Nuzulul Qur'an on 17 Ramadhan) ---
+  if (hijri?.month === 9 && hijri.day >= 1 && hijri.day <= 30) {
+    const isNuzul = hijri.day === 17;
+    return (
+      fromSpec('ramadhan', {
+        titleOverride: isNuzul
+          ? "Memperingati Nuzulul Qur'an — Ramadhan Kareem"
+          : `Marhaban ya Ramadhan (${hijri.day} Ramadhan)`,
+        badgeOverride: isNuzul ? "17 Ramadhan · Nuzulul Qur'an" : `Ramadhan Hari ke-${hijri.day}`,
+        chipOverride: isNuzul ? "Nuzulul Qur'an" : `Ramadhan`,
+      }) ?? getMonthlyTheme(dateInput)
+    );
   }
 
   return getMonthlyTheme(dateInput);

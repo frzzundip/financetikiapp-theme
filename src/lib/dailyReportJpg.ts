@@ -1,6 +1,7 @@
 import { getCategorySortRank } from '../types/finance';
 import { formatDateID, formatRupiah, getLocalTimeZoneId, getLocalTimezoneLabel } from './formatters';
 import {
+  createHdCanvas,
   drawThemedReportFooter,
   drawThemedReportHeader,
   loadReportAssets,
@@ -8,6 +9,7 @@ import {
   REPORT_SANS,
   resolveReportCanvasPalette,
 } from './reportCanvasTheme';
+import { parseCorporateNoteLine } from './corporateNoteFormat';
 
 export interface DailyReportJpgRow {
   no: number;
@@ -21,8 +23,10 @@ export interface DailyReportJpgRow {
   isPinned: boolean;
   isVerified: boolean;
   isCorporate?: boolean;
+  isCod?: boolean;
   isDebt?: boolean;
   debtKind?: 'borrow' | 'repay';
+  restoredLabel?: string;
 }
 
 export interface DailyReportJpgPayload {
@@ -30,6 +34,12 @@ export interface DailyReportJpgPayload {
   rows: DailyReportJpgRow[];
   totalPemasukan: number;
   totalPengeluaran: number;
+  totalKasMasuk?: number;
+  tunaiIn?: number;
+  tunaiOut?: number;
+  nonTunaiTransfer?: number;
+  nonTunaiQris?: number;
+  nonTunaiOut?: number;
   saldoBersih: number;
   saldoTunai: number;
   saldoNonTunai: number;
@@ -38,6 +48,8 @@ export interface DailyReportJpgPayload {
   corporateTotal: number;
   corporatePaid?: number;
   corporateUnpaid?: number;
+  codPaid?: number;
+  codUnpaid?: number;
   pinjamanMasuk?: number;
   pembayaranUtang?: number;
   saldoUtang?: number;
@@ -45,6 +57,7 @@ export interface DailyReportJpgPayload {
   latestUpdateLabel: string;
   latestUpdatedBy: string;
   dailyNote?: string;
+  downloadedByName?: string;
 }
 
 // A4 Landscape proportions (297mm x 210mm) at ~200 DPI
@@ -71,54 +84,88 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
-function wrapTextLines(
+/**
+ * Wraps text strictly inside maxWidth with ZERO ellipsis truncation.
+ * Breaks single extra-long tokens cleanly by character so nothing overflows.
+ */
+function wrapTextFull(
   ctx: CanvasRenderingContext2D,
   text: string,
-  maxWidth: number,
-  maxLines = 2
+  maxWidth: number
 ): string[] {
-  const clean = text.trim();
-  if (!clean) return [''];
-  const words = clean.split(/\s+/);
-  const lines: string[] = [];
-  let current = '';
+  const safeMaxW = Math.max(24, maxWidth);
+  const rawParagraphs = text.split(/\r?\n/);
+  const result: string[] = [];
 
-  for (const word of words) {
-    const candidate = current ? `${current} ${word}` : word;
-    if (ctx.measureText(candidate).width <= maxWidth) {
-      current = candidate;
-    } else {
-      if (current) lines.push(current);
-      if (lines.length >= maxLines) {
-        const lastIdx = lines.length - 1;
-        let clipped = lines[lastIdx];
-        while (clipped.length > 0 && ctx.measureText(`${clipped}…`).width > maxWidth) {
-          clipped = clipped.slice(0, -1);
-        }
-        lines[lastIdx] = `${clipped}…`;
-        return lines;
+  for (const raw of rawParagraphs) {
+    const clean = raw.trim();
+    if (!clean) {
+      if (rawParagraphs.length === 1) return [''];
+      continue;
+    }
+    const words = clean.split(/\s+/);
+    let current = '';
+
+    for (const word of words) {
+      const candidate = current ? `${current} ${word}` : word;
+      if (ctx.measureText(candidate).width <= safeMaxW) {
+        current = candidate;
+        continue;
       }
-      // Handle single very long word
-      if (ctx.measureText(word).width > maxWidth) {
-        let part = word;
-        while (part.length > 0 && ctx.measureText(`${part}…`).width > maxWidth) {
-          part = part.slice(0, -1);
-        }
-        current = `${part}…`;
-      } else {
+      if (current) {
+        result.push(current);
+        current = '';
+      }
+      if (ctx.measureText(word).width <= safeMaxW) {
         current = word;
+      } else {
+        // Hard-break single overlong word character-by-character
+        let chunk = '';
+        for (const ch of word) {
+          const next = chunk + ch;
+          if (chunk && ctx.measureText(next).width > safeMaxW) {
+            result.push(chunk);
+            chunk = ch;
+          } else {
+            chunk = next;
+          }
+        }
+        if (chunk) current = chunk;
       }
     }
+    if (current) result.push(current);
   }
-  if (current) lines.push(current);
-  return lines.slice(0, maxLines);
+
+  return result.length > 0 ? result : [''];
+}
+
+function wrapNoteCellLines(
+  ctx: CanvasRenderingContext2D,
+  noteText: string,
+  maxWidth: number
+): string[] {
+  const clean = noteText.trim();
+  if (!clean) return ['—'];
+  if (clean.includes(' | ')) {
+    const parts = clean
+      .split(' | ')
+      .map((p) => p.trim())
+      .filter((p) => p.length > 0);
+    if (parts.length > 0) {
+      const out: string[] = [];
+      for (const part of parts) {
+        out.push(...wrapTextFull(ctx, part, maxWidth));
+      }
+      return out.length > 0 ? out : ['—'];
+    }
+  }
+  return wrapTextFull(ctx, clean, maxWidth);
 }
 
 function wrapMultilineNotes(
   ctx: CanvasRenderingContext2D,
   text: string,
-  maxWidth: number,
-  maxLines = 6
+  maxWidth: number
 ): string[] {
   const rawLines = text
     .split(/\r?\n/)
@@ -128,12 +175,28 @@ function wrapMultilineNotes(
 
   const result: string[] = [];
   for (const rawLine of rawLines) {
-    if (result.length >= maxLines) break;
-    const remaining = maxLines - result.length;
-    const wrapped = wrapTextLines(ctx, rawLine, maxWidth, remaining);
-    result.push(...wrapped);
+    result.push(...wrapTextFull(ctx, rawLine, maxWidth));
   }
-  return result.slice(0, maxLines);
+  return result;
+}
+
+/** Shrinks font size only if needed so single-line currency KPIs never clip. */
+function fitSingleLineFontSize(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  fontWeight: string,
+  fontFamily: string,
+  preferredSize: number,
+  minSize = 12
+): number {
+  let size = preferredSize;
+  while (size > minSize) {
+    ctx.font = `${fontWeight} ${size}px ${fontFamily}`;
+    if (ctx.measureText(text).width <= maxWidth) return size;
+    size -= 1;
+  }
+  return minSize;
 }
 
 function formatFilenameDate(dateISO: string): string {
@@ -245,52 +308,236 @@ export async function downloadDailyReportAsJpg(
   const groupScale = 0.68;
   const totalUnits = dataRowCount + groupCount * groupScale;
 
-  // Measure daily notes early with a scratch canvas
-  const cleanDailyNote = (payload.dailyNote || '').trim();
-  const scratchCtx = document.createElement('canvas').getContext('2d');
-  let noteLines: string[] = [];
-  if (cleanDailyNote && scratchCtx) {
-    scratchCtx.font = `500 ${totalUnits > 22 ? 14 : 17}px ${SANS}`;
-    noteLines = wrapMultilineNotes(scratchCtx, cleanDailyNote, CONTENT_W - 56, totalUnits > 28 ? 4 : 6);
+  // 7 Columns summing exactly to CONTENT_W (2162px)
+  const colWidths = [74, 412, 260, 262, 262, 578, 314];
+  const colAligns: CanvasTextAlign[] = [
+    'center',
+    'left',
+    'left',
+    'right',
+    'right',
+    'left',
+    'left',
+  ];
+  const headers = [
+    'No',
+    'Nama Pengeluaran / Pemasukan',
+    'Kategori',
+    'Pemasukan',
+    'Pengeluaran',
+    'Keterangan',
+    'Jam & Pengupdate',
+  ];
+
+  // Prepare saldo breakdown grid items matching DailyReportView.tsx tfoot 100%
+  const loanIn = payload.pinjamanMasuk || 0;
+  const debtRepay = payload.pembayaranUtang || 0;
+  const debtBalance = payload.saldoUtang || 0;
+  const debtCount = payload.unpaidDebtCount || 0;
+  const corpUnpaidVal = payload.corporateUnpaid ?? payload.corporateTotal;
+
+  interface FooterSaldoItem {
+    label: string;
+    value: string;
+    note?: string;
+    labelColor: string;
+    valueColor: string;
+  }
+  const totalKasMasuk = payload.totalKasMasuk ?? payload.totalPemasukan + loanIn;
+  const nonTunaiTf = payload.nonTunaiTransfer ?? payload.tikikuTransfer;
+  const nonTunaiQr = payload.nonTunaiQris ?? payload.tikikuQris;
+  const nonTunaiOutVal = payload.nonTunaiOut ?? 0;
+
+  const footerSaldoItems: FooterSaldoItem[] = [
+    {
+      label: 'Saldo Tunai',
+      value: formatRupiah(payload.saldoTunai),
+      labelColor: '#475569',
+      valueColor: payload.saldoTunai >= 0 ? '#047857' : '#DC2626',
+    },
+    {
+      label: 'Non-Tunai',
+      value: formatRupiah(payload.saldoNonTunai),
+      note: '(Tf + QRIS)',
+      labelColor: '#475569',
+      valueColor: '#1E3A8A',
+    },
+    {
+      label: 'Total Saldo Kas',
+      value: formatRupiah(payload.saldoBersih),
+      note: '(Tunai + Non-Tunai)',
+      labelColor: '#0F172A',
+      valueColor: payload.saldoBersih >= 0 ? '#047857' : '#DC2626',
+    },
+    {
+      label: loanIn > 0 ? 'Pinjaman' : 'Bayar Utang',
+      value: formatRupiah(loanIn > 0 ? loanIn : debtRepay),
+      labelColor: loanIn > 0 ? '#BE123C' : '#64748B',
+      valueColor: loanIn > 0 ? '#BE123C' : '#475569',
+    },
+    {
+      label: 'Piutang Corp',
+      value: formatRupiah(corpUnpaidVal),
+      labelColor: '#92400E',
+      valueColor: '#B45309',
+    },
+    {
+      label: 'Piutang COD',
+      value: formatRupiah(payload.codUnpaid ?? 0),
+      labelColor: '#115E59',
+      valueColor: '#0F766E',
+    },
+  ];
+  if (loanIn <= 0 && debtRepay <= 0) {
+    footerSaldoItems.splice(3, 1);
+  } else if (loanIn > 0 && debtRepay > 0) {
+    footerSaldoItems.push({
+      label: 'Bayar Utang',
+      value: formatRupiah(debtRepay),
+      labelColor: '#047857',
+      valueColor: '#047857',
+    });
   }
 
-  // Adaptive chrome density so heavy days ALWAYS try hard to fit cleanly on 1 single A4 page
-  const isDense = totalUnits > 16;
-  const isUltraDense = totalUnits > 30;
-  const headerStripH = isUltraDense ? 196 : isDense ? 216 : 236;
-  const kpiGapY = isUltraDense ? 18 : 26;
-  const kpiH = isUltraDense ? 98 : isDense ? 112 : 124;
-  const tableGapY = isUltraDense ? 18 : 26;
-  const tableHeaderH = isUltraDense ? 44 : isDense ? 54 : 64;
-  const footerRowH = isUltraDense ? 74 : isDense ? 84 : 96;
-  const noteLineH = isUltraDense ? 20 : isDense ? 22 : 26;
-  const notesGap = noteLines.length > 0 ? (isUltraDense ? 12 : 18) : 0;
-  const notesBoxH = noteLines.length > 0 ? (isUltraDense ? 34 : 44) + noteLines.length * noteLineH + (isUltraDense ? 12 : 16) : 0;
-  const bottomFooterReserve = 74 + notesGap + notesBoxH;
+  // Large, crisp, effortlessly readable font sizes on every row count
+  const headerStripH = 236;
+  const kpiGapY = 22;
+  const kpiH = 132;
+  const tableGapY = 22;
+  const tableHeaderH = 72;
+
+  const saldoGridRows = Math.ceil(footerSaldoItems.length / 2);
+  const footerLineStep = 40;
+  const reconStripH = 44;
+  const footerRowH = Math.max(134, saldoGridRows * footerLineStep + 38) + reconStripH;
+
+  // Measure daily notes early — wrap ALL lines without clipping
+  const cleanDailyNote = (payload.dailyNote || '').trim();
+  const scratchCanvas = document.createElement('canvas');
+  const scratchCtx = scratchCanvas.getContext('2d');
+  if (!scratchCtx) {
+    throw new Error('Canvas 2D context unavailable');
+  }
+
+  const noteFontSize = 22;
+  let noteLines: string[] = [];
+  if (cleanDailyNote) {
+    scratchCtx.font = `500 ${noteFontSize}px ${SANS}`;
+    noteLines = wrapMultilineNotes(scratchCtx, cleanDailyNote, CONTENT_W - 56);
+  }
+  const noteLineH = Math.round(noteFontSize * 1.5);
+  const notesGap = noteLines.length > 0 ? 20 : 0;
+  const notesBoxH =
+    noteLines.length > 0
+      ? 54 + noteLines.length * noteLineH + 22
+      : 0;
+  const bottomFooterReserve = 78 + notesGap + notesBoxH;
 
   const kpiY = headerStripH + kpiGapY;
   const tableTop = kpiY + kpiH + tableGapY;
-  const availableRowsHBase = BASE_PAGE_H - tableTop - bottomFooterReserve - tableHeaderH - footerRowH;
+  const availableRowsHBase =
+    BASE_PAGE_H - tableTop - bottomFooterReserve - tableHeaderH - footerRowH;
 
-  // Minimum legible row height at 200 DPI A4 Landscape before overflowing is unavoidable
-  const MIN_ROW_H = 19;
-  const idealRowH = 72;
-  const rawRowH = Math.floor(availableRowsHBase / Math.max(1, totalUnits));
-  const rowH = Math.max(MIN_ROW_H, Math.min(idealRowH, rawRowH));
-  const groupH = groupCount > 0 ? Math.max(17, Math.round(rowH * groupScale)) : 0;
+  const baseRowH = Math.max(70, Math.min(82, Math.floor(availableRowsHBase / Math.max(1, totalUnits))));
+  const fontBodySize = 24.5;
+  const fontMoneySize = 24;
+  const fontSmallSize = 20.5;
+  const headerFontSize = 22;
+  const bodyLineH = Math.round(fontBodySize * 1.32);
+  const smallLineH = Math.round(fontSmallSize * 1.32);
+  const rowPadY = 16;
+  const groupH = groupCount > 0 ? Math.max(52, Math.round(baseRowH * groupScale)) : 0;
 
-  // Keep EXACTLY 1 A4 page unless mathematically impossible at MIN_ROW_H
-  const tableTotalH = tableHeaderH + dataRowCount * rowH + groupCount * groupH + footerRowH;
+  // Pre-wrap EVERY cell of EVERY row and compute exact dynamic row heights so NOTHING is truncated!
+  interface MeasuredRow {
+    nameLines: string[];
+    catLines: string[];
+    noteLines: string[];
+    timeText: string;
+    byLines: string[];
+    restoredLines: string[];
+    height: number;
+    isSplitNote: boolean;
+  }
+  const measuredRows = new Map<number, MeasuredRow>();
+  let totalBodyH = 0;
+
+  renderEntries.forEach((entry, entryIdx) => {
+    if (entry.kind === 'group') {
+      totalBodyH += groupH;
+      return;
+    }
+    const row = entry.row;
+    const padLeft = 20;
+
+    // Name column
+    scratchCtx.font = `${row.isPinned ? '700' : '600'} ${fontBodySize}px ${SANS}`;
+    const nameLines = wrapTextFull(scratchCtx, row.name, colWidths[1] - padLeft - 18);
+
+    // Category column
+    const catLabel = row.isCorporate
+      ? 'Tagihan Tempo'
+      : row.isCod
+        ? 'Piutang COD'
+        : row.isDebt && row.debtKind === 'borrow'
+          ? row.category
+          : row.isPinned && row.category === 'Default Harian'
+            ? ''
+            : row.category;
+    scratchCtx.font = `${row.isPinned ? '500' : '600'} ${fontSmallSize + 1}px ${SANS}`;
+    const catLines = catLabel ? wrapTextFull(scratchCtx, catLabel, colWidths[2] - 32) : [''];
+
+    // Notes / Keterangan column
+    const rawNote = row.notes || '—';
+    const isSplitNote = rawNote.includes(' | ');
+    const noteFontSz = isSplitNote ? Math.max(18.5, fontSmallSize - 0.5) : fontSmallSize;
+    scratchCtx.font = `${isSplitNote ? '600' : '500'} ${noteFontSz}px ${SANS}`;
+    const noteColLines = wrapNoteCellLines(scratchCtx, rawNote, colWidths[5] - 32);
+
+    // Updated time + author + restored audit column
+    let byLines: string[] = [];
+    if (row.updatedTimeLabel && row.updatedByLabel) {
+      scratchCtx.font = `500 ${Math.max(16, fontSmallSize - 2)}px ${SANS}`;
+      byLines = wrapTextFull(scratchCtx, row.updatedByLabel, colWidths[6] - 32);
+    }
+    let restoredLines: string[] = [];
+    if (row.restoredLabel) {
+      scratchCtx.font = `600 ${Math.max(14, fontSmallSize - 4)}px ${SANS}`;
+      restoredLines = wrapTextFull(scratchCtx, row.restoredLabel, colWidths[6] - 32);
+    }
+
+    const nameH = nameLines.length * bodyLineH;
+    const catH = catLines.length * Math.round((fontSmallSize + 1) * 1.32);
+    const noteH = noteColLines.length * Math.round(noteFontSz * 1.35);
+    const restoredH =
+      restoredLines.length > 0 ? 4 + restoredLines.length * Math.round(Math.max(14, fontSmallSize - 4) * 1.28) : 0;
+    const metaH =
+      (row.updatedTimeLabel
+        ? Math.round(fontSmallSize * 1.35) +
+          (byLines.length > 0 ? 4 + byLines.length * Math.round(Math.max(12.5, fontSmallSize - 1) * 1.3) : 0)
+        : smallLineH) + restoredH;
+
+    const neededContentH = Math.max(nameH, catH, noteH, metaH);
+    const rowHeight = Math.max(baseRowH, neededContentH + rowPadY * 2);
+
+    measuredRows.set(entryIdx, {
+      nameLines,
+      catLines,
+      noteLines: noteColLines,
+      timeText: row.updatedTimeLabel,
+      byLines,
+      restoredLines,
+      height: rowHeight,
+      isSplitNote,
+    });
+    totalBodyH += rowHeight;
+  });
+
+  const tableTotalH = tableHeaderH + totalBodyH + footerRowH;
   const neededPageH = tableTop + tableTotalH + bottomFooterReserve;
   const PAGE_H = neededPageH > BASE_PAGE_H ? neededPageH : BASE_PAGE_H;
 
-  const canvas = document.createElement('canvas');
-  canvas.width = PAGE_W;
-  canvas.height = PAGE_H;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    throw new Error('Canvas 2D context unavailable');
-  }
+  const { canvas, ctx } = createHdCanvas(PAGE_W, PAGE_H, 2);
 
   // White A4 background
   ctx.fillStyle = '#FFFFFF';
@@ -312,80 +559,93 @@ export async function downloadDailyReportAsJpg(
     docBadge: 'LAPORAN KEUANGAN HARIAN',
     titleText: formatDateID(payload.dateISO),
     updateText,
-    metaText: `Dokumen Keuangan Resmi · ${payload.rows.length} baris laporan`,
+    metaText: 'Dokumen Keuangan Resmi',
   });
 
-  // 6 Colored KPI Summary Cards (with Tagihan Corporate & Saldo Utang separated cleanly)
+  // 6 KPI Summary Cards matching the exact web reference model
   const kpiGap = 14;
   const kpiW = (CONTENT_W - kpiGap * 5) / 6;
-  const loanIn = payload.pinjamanMasuk || 0;
-  const debtRepay = payload.pembayaranUtang || 0;
-  const debtBalance = payload.saldoUtang || 0;
-  const debtCount = payload.unpaidDebtCount || 0;
 
   const kpiCards = [
     {
-      label: 'PEMASUKAN USAHA',
+      label: 'Pemasukan Usaha',
       value: formatRupiah(payload.totalPemasukan),
-      sub: loanIn > 0 ? `+ Pinjaman: ${formatRupiah(loanIn)}` : 'Tanpa corp & utang',
-      bg: '#EFF6FF',
-      border: '#BFDBFE',
-      accent: '#0040C0',
+      sub:
+        loanIn > 0
+          ? `+ Pinj. ${formatRupiah(loanIn)} · Total ${formatRupiah(totalKasMasuk)}`
+          : '',
+      bg: '#FFFFFF',
+      border: '#E2E8F0',
+      labelColor: '#64748B',
+      labelWeight: '500',
       valueColor: '#0040C0',
+      subColor: '#64748B',
     },
     {
-      label: 'TOTAL PENGELUARAN',
+      label: 'Total Pengeluaran',
       value: formatRupiah(payload.totalPengeluaran),
       sub:
         debtRepay > 0
-          ? `Termasuk bayar utang: ${formatRupiah(debtRepay)}`
+          ? `Saldo Kas: ${formatRupiah(payload.saldoBersih)} · Utang: ${formatRupiah(debtRepay)}`
           : `Saldo Kas: ${formatRupiah(payload.saldoBersih)}`,
-      bg: '#FEF2F2',
-      border: '#FECACA',
-      accent: '#DC2626',
+      bg: '#FFFFFF',
+      border: '#E2E8F0',
+      labelColor: '#64748B',
+      labelWeight: '500',
       valueColor: '#DC2626',
+      subColor: '#64748B',
     },
     {
-      label: 'SALDO TUNAI',
+      label: 'Saldo Tunai',
       value: formatRupiah(payload.saldoTunai),
-      sub: 'Kas fisik di tangan',
-      bg: payload.saldoTunai >= 0 ? '#ECFDF5' : '#FEF2F2',
+      sub:
+        payload.tunaiIn !== undefined && payload.tunaiOut !== undefined
+          ? `Masuk ${formatRupiah(payload.tunaiIn)} − Keluar ${formatRupiah(payload.tunaiOut)}`
+          : 'Kas fisik di tangan',
+      bg: '#FFFFFF',
       border: payload.saldoTunai >= 0 ? '#A7F3D0' : '#FECACA',
-      accent: payload.saldoTunai >= 0 ? '#059669' : '#DC2626',
+      labelColor: payload.saldoTunai >= 0 ? '#065F46' : '#991B1B',
+      labelWeight: '500',
       valueColor: payload.saldoTunai >= 0 ? '#047857' : '#DC2626',
+      subColor: '#64748B',
     },
     {
-      label: 'SALDO NON-TUNAI',
+      label: 'Saldo Non-Tunai',
       value: formatRupiah(payload.saldoNonTunai),
       sub:
-        (payload.corporatePaid ?? 0) > 0
-          ? 'Tf + QRIS + Corp Lunas'
-          : `Tf: ${formatRupiah(payload.tikikuTransfer)} · QRIS: ${formatRupiah(payload.tikikuQris)}`,
-      bg: '#EEF2FF',
+        nonTunaiOutVal > 0
+          ? `Tf ${formatRupiah(nonTunaiTf)} · QRIS ${formatRupiah(nonTunaiQr)} − ${formatRupiah(nonTunaiOutVal)}`
+          : `Tf: ${formatRupiah(nonTunaiTf)} · QRIS: ${formatRupiah(nonTunaiQr)}`,
+      bg: '#FFFFFF',
       border: '#C7D2FE',
-      accent: '#3730A3',
-      valueColor: '#1E3A8A',
+      labelColor: '#3730A3',
+      labelWeight: '500',
+      valueColor: '#312E81',
+      subColor: '#64748B',
     },
     {
-      label: 'TAGIHAN CORPORATE',
-      value: formatRupiah(payload.corporateUnpaid ?? payload.corporateTotal),
-      sub:
-        (payload.corporatePaid ?? 0) > 0
-          ? `Piutang · Lunas: ${formatRupiah(payload.corporatePaid!)}`
-          : 'Piutang belum dibayar',
-      bg: '#FFFBEB',
+      label: 'Piutang',
+      value: formatRupiah(
+        (payload.corporateUnpaid ?? payload.corporateTotal) + (payload.codUnpaid ?? 0)
+      ),
+      sub: `Corp: ${formatRupiah(payload.corporateUnpaid ?? payload.corporateTotal)} · COD: ${formatRupiah(payload.codUnpaid ?? 0)}`,
+      bg: '#FFFDF2',
       border: '#FDE68A',
-      accent: '#D97706',
+      labelColor: '#92400E',
+      labelWeight: '600',
       valueColor: '#B45309',
+      subColor: '#92400E',
     },
     {
-      label: 'SALDO UTANG HARIAN',
+      label: 'Saldo Utang Harian',
       value: formatRupiah(debtBalance),
-      sub: debtCount > 0 ? `${debtCount} belum lunas` : 'Tidak ada utang aktif',
-      bg: debtBalance > 0 ? '#FFF1F2' : '#F8FAFC',
+      sub: debtCount > 0 ? `${debtCount} belum lunas` : '',
+      bg: debtBalance > 0 ? '#FFF6F7' : '#FFFFFF',
       border: debtBalance > 0 ? '#FECDD3' : '#E2E8F0',
-      accent: debtBalance > 0 ? '#BE123C' : '#64748B',
+      labelColor: debtBalance > 0 ? '#9F1239' : '#64748B',
+      labelWeight: debtBalance > 0 ? '600' : '500',
       valueColor: debtBalance > 0 ? '#BE123C' : '#475569',
+      subColor: debtBalance > 0 ? '#B03A52' : '#94A3B8',
     },
   ];
 
@@ -396,70 +656,43 @@ export async function downloadDailyReportAsJpg(
     ctx.fillStyle = card.bg;
     ctx.fill();
     ctx.strokeStyle = card.border;
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 1.8;
     ctx.stroke();
-
-    // Left colored stripe
-    ctx.clip();
-    ctx.fillStyle = card.accent;
-    ctx.fillRect(cx, kpiY, 8, kpiH);
     ctx.restore();
 
-    const kpiScale = kpiH / 124;
+    const kpiScale = kpiH / 102;
+    const padL = 16;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
-    ctx.fillStyle = '#475569';
-    ctx.font = `700 ${Math.max(10.5, Math.round(13 * kpiScale))}px ${SANS}`;
-    ctx.fillText(card.label, cx + 18, kpiY + Math.round(18 * kpiScale));
+    ctx.fillStyle = card.labelColor;
+    ctx.font = `${card.labelWeight} 16px ${SANS}`;
+    ctx.fillText(card.label, cx + padL, kpiY + 16);
 
+    const valSize = fitSingleLineFontSize(
+      ctx,
+      card.value,
+      kpiW - padL * 2,
+      '700',
+      MONO,
+      29,
+      16
+    );
     ctx.fillStyle = card.valueColor;
-    ctx.font = `700 ${Math.max(18, Math.round(24 * kpiScale))}px ${MONO}`;
-    const fittedVal = wrapTextLines(ctx, card.value, kpiW - 30, 1)[0];
-    ctx.fillText(fittedVal, cx + 18, kpiY + Math.round(48 * kpiScale));
+    ctx.font = `700 ${valSize}px ${MONO}`;
+    ctx.fillText(card.value, cx + padL, kpiY + 46);
 
-    ctx.fillStyle = '#64748B';
-    ctx.font = `500 ${Math.max(10.5, Math.round(12.5 * kpiScale))}px ${SANS}`;
-    const subLines = wrapTextLines(ctx, card.sub, kpiW - 28, 1);
-    ctx.fillText(subLines[0], cx + 18, kpiY + Math.round(90 * kpiScale));
+    if (card.sub) {
+      const subFontSz = 14.5;
+      ctx.fillStyle = card.subColor;
+      ctx.font = `500 ${subFontSz}px ${SANS}`;
+      const subLines = wrapTextFull(ctx, card.sub, kpiW - padL * 2);
+      subLines.forEach((sl, sIdx) => {
+        ctx.fillText(sl, cx + padL, kpiY + 86 + sIdx * Math.round(subFontSz * 1.24));
+      });
+    }
   });
 
-  // Adaptive table typography so even 40–65+ rows stay crisp & readable on 1 single A4 page
   const headerH = tableHeaderH;
-  const compact = rowH < 50;
-  const ultraCompact = rowH < 30;
-  const fontBodySize = ultraCompact
-    ? Math.max(10, Math.round(rowH * 0.56))
-    : compact
-      ? Math.max(12.5, Math.round(rowH * 0.42))
-      : 19.5;
-  const fontMoneySize = fontBodySize;
-  const fontSmallSize = ultraCompact
-    ? Math.max(9.5, fontBodySize - 1)
-    : compact
-      ? Math.max(11.5, fontBodySize - 1.5)
-      : 16;
-  const headerFontSize = ultraCompact ? 13 : compact ? 15.5 : 18;
-
-  // 7 Columns summing exactly to CONTENT_W (2162px)
-  const colWidths = [74, 410, 270, 270, 270, 568, 300];
-  const colAligns: CanvasTextAlign[] = [
-    'center',
-    'left',
-    'left',
-    'right',
-    'right',
-    'left',
-    'left',
-  ];
-  const headers = [
-    'No',
-    'Nama Pengeluaran / Pemasukan',
-    'Kategori',
-    'Pemasukan (Rp)',
-    'Pengeluaran (Rp)',
-    'Keterangan',
-    'Jam & Pengupdate',
-  ];
 
   // Outer table container rounded border clip
   ctx.save();
@@ -512,10 +745,6 @@ export async function downloadDailyReportAsJpg(
       ctx.fillStyle = palette.groupBg;
       ctx.fillRect(PAD_X, gy, CONTENT_W, groupH);
 
-      // Left themed accent tick
-      ctx.fillStyle = palette.accent;
-      ctx.fillRect(PAD_X, gy, 6, groupH);
-
       // Top & bottom subtle borders
       ctx.strokeStyle = palette.groupBorder;
       ctx.lineWidth = 1.2;
@@ -529,46 +758,38 @@ export async function downloadDailyReportAsJpg(
       const midY = gy + groupH / 2;
       ctx.textBaseline = 'middle';
       ctx.textAlign = 'left';
-      ctx.fillStyle = palette.headerBg;
-      ctx.font = `800 ${Math.max(9.5, Math.min(16, Math.round(groupH * 0.56)))}px ${SANS}`;
-      ctx.fillText(
-        `KATEGORI: ${entry.category.toUpperCase()}  (${entry.count} baris)`,
-        PAD_X + 20,
-        midY
-      );
 
-      // Category Subtotals aligned with Pemasukan & Pengeluaran columns
-      ctx.font = `700 ${Math.max(9.5, Math.min(15, Math.round(groupH * 0.52)))}px ${MONO}`;
-      if (entry.totalIn > 0) {
-        ctx.fillStyle = '#0040C0';
-        ctx.textAlign = 'left';
-        ctx.fillText('Rp', moneyInX + 18, midY);
-        ctx.textAlign = 'right';
-        ctx.fillText(entry.totalIn.toLocaleString('id-ID'), moneyInX + colWidths[3] - 18, midY);
-      }
-      if (entry.totalOut > 0) {
-        ctx.fillStyle = '#DC2626';
-        ctx.textAlign = 'left';
-        ctx.fillText('Rp', moneyOutX + 18, midY);
-        ctx.textAlign = 'right';
-        ctx.fillText(entry.totalOut.toLocaleString('id-ID'), moneyOutX + colWidths[4] - 18, midY);
-      }
+      ctx.fillStyle = '#F1F5F9';
+      ctx.fillRect(PAD_X, gy, CONTENT_W, groupH);
+      ctx.strokeStyle = '#CBD5E1';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(PAD_X, gy);
+      ctx.lineTo(PAD_X + CONTENT_W, gy);
+      ctx.moveTo(PAD_X, gy + groupH);
+      ctx.lineTo(PAD_X + CONTENT_W, gy + groupH);
+      ctx.stroke();
 
-      ctx.textAlign = 'left';
-      ctx.fillStyle = '#64748B';
-      ctx.font = `600 ${Math.max(11, Math.min(13, groupH - 14))}px ${SANS}`;
-      ctx.fillText('Subtotal kategori', moneyOutX + colWidths[4] + 20, midY);
+      const labelFontSize = Math.max(17, Math.min(21, Math.round(groupH * 0.44)));
+      const categoryLabel = `KATEGORI: ${entry.category.toUpperCase()}`;
+      ctx.fillStyle = '#0F172A';
+      ctx.font = `800 ${labelFontSize}px ${SANS}`;
+      ctx.fillText(categoryLabel, PAD_X + 20, midY);
 
       cursorY += groupH;
       return;
     }
 
     const row = entry.row;
+    const measured = measuredRows.get(idx)!;
     const ry = cursorY;
+    const rH = measured.height;
 
     // Row fill color
     if (row.isCorporate && !row.isVerified) {
       ctx.fillStyle = '#FFFBEB';
+    } else if (row.isCod && !row.isVerified) {
+      ctx.fillStyle = '#F0FDFA';
     } else if (row.isDebt && row.debtKind === 'borrow') {
       ctx.fillStyle = '#FFF1F2';
     } else if (row.isDebt && row.debtKind === 'repay') {
@@ -580,14 +801,14 @@ export async function downloadDailyReportAsJpg(
     } else {
       ctx.fillStyle = entry.zebraIdx % 2 === 0 ? '#FFFFFF' : '#F8FAFC';
     }
-    ctx.fillRect(PAD_X, ry, CONTENT_W, rowH);
+    ctx.fillRect(PAD_X, ry, CONTENT_W, rH);
 
     // Subtle bottom divider
     ctx.strokeStyle = '#E2E8F0';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.moveTo(PAD_X, ry + rowH);
-    ctx.lineTo(PAD_X + CONTENT_W, ry + rowH);
+    ctx.moveTo(PAD_X, ry + rH);
+    ctx.lineTo(PAD_X + CONTENT_W, ry + rH);
     ctx.stroke();
 
     // Subtle separator line after 6 pinned rows if there are extra rows
@@ -599,8 +820,8 @@ export async function downloadDailyReportAsJpg(
       ctx.strokeStyle = '#94A3B8';
       ctx.lineWidth = 2.5;
       ctx.beginPath();
-      ctx.moveTo(PAD_X, ry + rowH);
-      ctx.lineTo(PAD_X + CONTENT_W, ry + rowH);
+      ctx.moveTo(PAD_X, ry + rH);
+      ctx.lineTo(PAD_X + CONTENT_W, ry + rH);
       ctx.stroke();
     }
 
@@ -612,11 +833,11 @@ export async function downloadDailyReportAsJpg(
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(rx, ry);
-        ctx.lineTo(rx, ry + rowH);
+        ctx.lineTo(rx, ry + rH);
         ctx.stroke();
       }
 
-      const midY = ry + rowH / 2;
+      const midY = ry + rH / 2;
       ctx.textBaseline = 'middle';
 
       if (c === 0) {
@@ -626,125 +847,133 @@ export async function downloadDailyReportAsJpg(
         ctx.fillText(String(row.no), rx + cw / 2, midY);
       } else if (c === 1) {
         ctx.textAlign = 'left';
-        const padLeft = row.isPinned ? 36 : 20;
-        if (row.isPinned) {
-          ctx.fillStyle = '#0040C0';
-          ctx.beginPath();
-          ctx.arc(rx + 20, midY, 4.5, 0, Math.PI * 2);
-          ctx.fill();
-        }
+        const padLeft = 20;
         ctx.fillStyle = '#0F172A';
         ctx.font = `${row.isPinned ? '700' : '600'} ${fontBodySize}px ${SANS}`;
-        const lines = wrapTextLines(ctx, row.name, cw - padLeft - 16, compact ? 1 : 2);
-        if (lines.length === 1) {
-          ctx.fillText(lines[0], rx + padLeft, midY);
-        } else {
-          ctx.fillText(lines[0], rx + padLeft, midY - fontBodySize * 0.62);
-          ctx.fillText(lines[1], rx + padLeft, midY + fontBodySize * 0.62);
-        }
+        const lines = measured.nameLines;
+        const startY = midY - ((lines.length - 1) * bodyLineH) / 2;
+        lines.forEach((line, lIdx) => {
+          ctx.fillText(line, rx + padLeft, startY + lIdx * bodyLineH);
+        });
       } else if (c === 2) {
         ctx.textAlign = 'left';
         ctx.fillStyle = row.isCorporate
           ? '#B45309'
-          : row.isDebt && row.debtKind === 'borrow'
-            ? '#BE123C'
-            : row.isDebt && row.debtKind === 'repay'
-              ? '#047857'
-              : row.isPinned
-                ? '#64748B'
-                : '#334155';
-        ctx.font = `${row.isPinned ? 'italic 500' : '600'} ${fontSmallSize + 1}px ${SANS}`;
-        const catLabel = row.isCorporate
-          ? `${row.category} (Tempo)`
-          : row.isDebt && row.debtKind === 'borrow'
-            ? `${row.category} (Bukan Omzet)`
-            : row.category;
-        const lines = wrapTextLines(ctx, catLabel, cw - 34, 1);
-        ctx.fillText(lines[0], rx + 20, midY);
+          : row.isCod
+            ? '#0F766E'
+            : row.isDebt && row.debtKind === 'borrow'
+              ? '#BE123C'
+              : row.isDebt && row.debtKind === 'repay'
+                ? '#047857'
+                : row.isPinned
+                  ? '#64748B'
+                  : '#334155';
+        const catFontSz = fontSmallSize + 1;
+        const catLH = Math.round(catFontSz * 1.32);
+        ctx.font = `${row.isPinned ? '500' : '600'} ${catFontSz}px ${SANS}`;
+        const lines = measured.catLines;
+        const startY = midY - ((lines.length - 1) * catLH) / 2;
+        lines.forEach((line, lIdx) => {
+          ctx.fillText(line, rx + 16, startY + lIdx * catLH);
+        });
       } else if (c === 3) {
         if (row.pemasukan > 0) {
           ctx.fillStyle = row.isCorporate
-            ? '#B45309'
-            : row.isDebt && row.debtKind === 'borrow'
-              ? '#BE123C'
-              : '#0040C0';
+            ? '#047857'
+            : row.isCod
+              ? '#047857'
+              : row.isDebt && row.debtKind === 'borrow'
+                ? '#BE123C'
+                : '#0040C0';
           ctx.font = `700 ${fontMoneySize}px ${MONO}`;
           ctx.textAlign = 'left';
-          ctx.fillText('Rp', rx + 18, midY);
+          ctx.fillText('Rp', rx + 16, midY);
           ctx.textAlign = 'right';
-          ctx.fillText(row.pemasukan.toLocaleString('id-ID'), rx + cw - 18, midY);
+          ctx.fillText(row.pemasukan.toLocaleString('id-ID'), rx + cw - 16, midY);
         } else {
           ctx.textAlign = 'right';
           ctx.fillStyle = '#CBD5E1';
           ctx.font = `500 ${fontMoneySize}px ${MONO}`;
-          ctx.fillText('—', rx + cw - 18, midY);
+          ctx.fillText('—', rx + cw - 16, midY);
         }
       } else if (c === 4) {
         if (row.pengeluaran > 0) {
           ctx.fillStyle = '#DC2626';
           ctx.font = `700 ${fontMoneySize}px ${MONO}`;
           ctx.textAlign = 'left';
-          ctx.fillText('Rp', rx + 18, midY);
+          ctx.fillText('Rp', rx + 16, midY);
           ctx.textAlign = 'right';
-          ctx.fillText(row.pengeluaran.toLocaleString('id-ID'), rx + cw - 18, midY);
+          ctx.fillText(row.pengeluaran.toLocaleString('id-ID'), rx + cw - 16, midY);
         } else {
           ctx.textAlign = 'right';
           ctx.fillStyle = '#CBD5E1';
           ctx.font = `500 ${fontMoneySize}px ${MONO}`;
-          ctx.fillText('—', rx + cw - 18, midY);
+          ctx.fillText('—', rx + cw - 16, midY);
         }
       } else if (c === 5) {
         ctx.textAlign = 'left';
         ctx.fillStyle = row.notes ? '#334155' : '#94A3B8';
-        const noteText = row.notes || '—';
-        if (noteText.includes(' | ') && !compact) {
-          const parts = noteText.split(' | ').slice(0, 3);
-          const lineH = Math.min(20, Math.floor((rowH - 12) / parts.length));
-          const startY = midY - ((parts.length - 1) * lineH) / 2;
-          ctx.font = `600 ${Math.max(13, lineH - 4)}px ${SANS}`;
-          parts.forEach((part, pIdx) => {
-            const clipped = wrapTextLines(ctx, part, cw - 36, 1)[0];
-            ctx.fillText(clipped, rx + 20, startY + pIdx * lineH);
-          });
-        } else {
-          ctx.font = `500 ${fontSmallSize + 2}px ${SANS}`;
-          const lines = wrapTextLines(ctx, noteText, cw - 36, compact ? 1 : 2);
-          if (lines.length === 1) {
-            ctx.fillText(lines[0], rx + 20, midY);
-          } else {
-            ctx.fillText(lines[0], rx + 20, midY - (fontSmallSize + 2) * 0.62);
-            ctx.fillText(lines[1], rx + 20, midY + (fontSmallSize + 2) * 0.62);
-          }
-        }
+        const noteFontSz = measured.isSplitNote ? Math.max(18.5, fontSmallSize - 0.5) : fontSmallSize;
+        const noteLH = Math.round(noteFontSz * 1.35);
+        ctx.font = `${measured.isSplitNote ? '600' : '500'} ${noteFontSz}px ${SANS}`;
+        const lines = measured.noteLines;
+        const startY = midY - ((lines.length - 1) * noteLH) / 2;
+        lines.forEach((line, lIdx) => {
+          ctx.fillText(line, rx + 16, startY + lIdx * noteLH);
+        });
       } else if (c === 6) {
         ctx.textAlign = 'left';
-        if (row.updatedTimeLabel) {
+        if (measured.timeText) {
+          const timeLH = Math.round(fontSmallSize * 1.35);
+          const byFontSz = Math.max(16, fontSmallSize - 2);
+          const byLH = Math.round(byFontSz * 1.3);
+          const resFontSz = Math.max(14, fontSmallSize - 4);
+          const resLH = Math.round(resFontSz * 1.28);
+          const totalMetaH =
+            timeLH +
+            (measured.byLines.length > 0 ? 4 + measured.byLines.length * byLH : 0) +
+            (measured.restoredLines.length > 0 ? 4 + measured.restoredLines.length * resLH : 0);
+          let my = midY - totalMetaH / 2 + timeLH / 2;
+
           ctx.fillStyle = '#1E293B';
           ctx.font = `700 ${fontSmallSize}px ${MONO}`;
-          ctx.fillText(row.updatedTimeLabel, rx + 18, compact ? midY : midY - 11);
-          if (!compact && row.updatedByLabel) {
+          ctx.fillText(measured.timeText, rx + 16, my);
+          my += timeLH / 2 + 4 + byLH / 2;
+
+          if (measured.byLines.length > 0) {
             ctx.fillStyle = '#64748B';
-            ctx.font = `500 ${fontSmallSize - 1}px ${SANS}`;
-            const byLines = wrapTextLines(ctx, row.updatedByLabel, cw - 34, 1);
-            ctx.fillText(byLines[0], rx + 18, midY + 13);
+            ctx.font = `500 ${byFontSz}px ${SANS}`;
+            measured.byLines.forEach((bl, bIdx) => {
+              ctx.fillText(bl, rx + 16, my + bIdx * byLH);
+            });
+            my += (measured.byLines.length - 1) * byLH + byLH / 2 + 4 + resLH / 2;
+          }
+
+          if (measured.restoredLines.length > 0) {
+            ctx.fillStyle = '#047857';
+            ctx.font = `600 ${resFontSz}px ${SANS}`;
+            measured.restoredLines.forEach((rl, rIdx) => {
+              ctx.fillText(rl, rx + 16, my + rIdx * resLH);
+            });
           }
         } else {
           ctx.fillStyle = '#94A3B8';
           ctx.font = `500 ${fontSmallSize}px ${SANS}`;
-          ctx.fillText('Belum diisi', rx + 18, midY);
+          ctx.fillText('Belum diisi', rx + 16, midY);
         }
       }
 
       rx += cw;
     }
 
-    cursorY += rowH;
+    cursorY += rH;
   });
 
-  // Table Footer Total Row
+  // Table Footer Total Row + Balance Reconciliation Strip
   const fy = cursorY;
+  const mainFooterH = footerRowH - reconStripH;
   ctx.fillStyle = '#F1F5F9';
-  ctx.fillRect(PAD_X, fy, CONTENT_W, footerRowH);
+  ctx.fillRect(PAD_X, fy, CONTENT_W, mainFooterH);
 
   ctx.strokeStyle = '#94A3B8';
   ctx.lineWidth = 2.5;
@@ -757,11 +986,11 @@ export async function downloadDailyReportAsJpg(
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'right';
   ctx.fillStyle = '#334155';
-  ctx.font = `800 19px ${SANS}`;
+  ctx.font = `800 22px ${SANS}`;
   ctx.fillText(
     `TOTAL HARIAN (${formatDateID(payload.dateISO).toUpperCase()})`,
     PAD_X + labelSpanW - 22,
-    fy + footerRowH / 2
+    fy + mainFooterH / 2
   );
 
   // Vertical dividers in footer
@@ -771,77 +1000,148 @@ export async function downloadDailyReportAsJpg(
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.moveTo(xPos, fy);
-    ctx.lineTo(xPos, fy + footerRowH);
+    ctx.lineTo(xPos, fy + mainFooterH);
     ctx.stroke();
   };
 
   drawVLine(fx);
-  ctx.fillStyle = '#0040C0';
-  ctx.font = `700 22px ${MONO}`;
-  ctx.textAlign = 'left';
-  ctx.fillText('Rp', fx + 18, fy + footerRowH / 2);
-  ctx.textAlign = 'right';
-  ctx.fillText(payload.totalPemasukan.toLocaleString('id-ID'), fx + colWidths[3] - 18, fy + footerRowH / 2);
+  if (loanIn > 0) {
+    ctx.fillStyle = '#0040C0';
+    ctx.font = `700 23px ${MONO}`;
+    ctx.textAlign = 'left';
+    ctx.fillText('Rp', fx + 16, fy + mainFooterH / 2 - 26);
+    ctx.textAlign = 'right';
+    ctx.fillText(payload.totalPemasukan.toLocaleString('id-ID'), fx + colWidths[3] - 16, fy + mainFooterH / 2 - 26);
+
+    ctx.fillStyle = '#BE123C';
+    ctx.font = `700 15.5px ${SANS}`;
+    ctx.textAlign = 'right';
+    ctx.fillText(`+ Pinj. ${formatRupiah(loanIn)}`, fx + colWidths[3] - 16, fy + mainFooterH / 2 + 2);
+
+    ctx.fillStyle = '#0F172A';
+    ctx.font = `800 16px ${SANS}`;
+    ctx.textAlign = 'right';
+    ctx.fillText(`Total ${formatRupiah(totalKasMasuk)}`, fx + colWidths[3] - 16, fy + mainFooterH / 2 + 28);
+  } else {
+    ctx.fillStyle = '#0040C0';
+    ctx.font = `700 24.5px ${MONO}`;
+    ctx.textAlign = 'left';
+    ctx.fillText('Rp', fx + 16, fy + mainFooterH / 2);
+    ctx.textAlign = 'right';
+    ctx.fillText(payload.totalPemasukan.toLocaleString('id-ID'), fx + colWidths[3] - 16, fy + mainFooterH / 2);
+  }
 
   fx += colWidths[3];
   drawVLine(fx);
-  ctx.fillStyle = '#DC2626';
-  ctx.font = `700 22px ${MONO}`;
-  ctx.textAlign = 'left';
-  ctx.fillText('Rp', fx + 18, fy + footerRowH / 2);
-  ctx.textAlign = 'right';
-  ctx.fillText(payload.totalPengeluaran.toLocaleString('id-ID'), fx + colWidths[4] - 18, fy + footerRowH / 2);
+  if (debtRepay > 0) {
+    ctx.fillStyle = '#DC2626';
+    ctx.font = `700 23px ${MONO}`;
+    ctx.textAlign = 'left';
+    ctx.fillText('Rp', fx + 16, fy + mainFooterH / 2 - 14);
+    ctx.textAlign = 'right';
+    ctx.fillText(payload.totalPengeluaran.toLocaleString('id-ID'), fx + colWidths[4] - 16, fy + mainFooterH / 2 - 14);
+
+    ctx.fillStyle = '#047857';
+    ctx.font = `600 15px ${SANS}`;
+    ctx.textAlign = 'right';
+    ctx.fillText(`Utang ${formatRupiah(debtRepay)}`, fx + colWidths[4] - 16, fy + mainFooterH / 2 + 16);
+  } else {
+    ctx.fillStyle = '#DC2626';
+    ctx.font = `700 24.5px ${MONO}`;
+    ctx.textAlign = 'left';
+    ctx.fillText('Rp', fx + 16, fy + mainFooterH / 2);
+    ctx.textAlign = 'right';
+    ctx.fillText(payload.totalPengeluaran.toLocaleString('id-ID'), fx + colWidths[4] - 16, fy + mainFooterH / 2);
+  }
 
   fx += colWidths[4];
   drawVLine(fx);
-  ctx.textAlign = 'left';
-  const line1Y = fy + footerRowH * 0.24;
-  const line2Y = fy + footerRowH * 0.52;
-  const line3Y = fy + footerRowH * 0.8;
 
-  ctx.fillStyle = '#475569';
-  ctx.font = `700 15.5px ${SANS}`;
-  ctx.fillText('Saldo Tunai:', fx + 20, line1Y);
-  ctx.fillStyle = payload.saldoTunai >= 0 ? '#047857' : '#DC2626';
-  ctx.font = `800 18.5px ${MONO}`;
-  ctx.fillText(formatRupiah(payload.saldoTunai), fx + 152, line1Y);
+  // Synced 2-column Rincian Saldo grid matching DailyReportView.tsx tfoot 100%
+  const gridPadX = 24;
+  const gridW = colWidths[5] + colWidths[6] - gridPadX * 2;
+  const colGapX = 36;
+  const cellW = (gridW - colGapX) / 2;
+  const totalGridH = saldoGridRows * footerLineStep;
+  const gridStartY = fy + (mainFooterH - totalGridH) / 2 + footerLineStep / 2;
 
-  ctx.fillStyle = '#475569';
-  ctx.font = `700 15.5px ${SANS}`;
-  ctx.fillText('Saldo Non-Tunai:', fx + 20, line2Y);
-  const nonTunaiText = formatRupiah(payload.saldoNonTunai);
-  ctx.fillStyle = '#1E3A8A';
-  ctx.font = `800 18.5px ${MONO}`;
-  ctx.fillText(nonTunaiText, fx + 178, line2Y);
-  const nonTunaiWidth = ctx.measureText(nonTunaiText).width;
-  ctx.fillStyle = '#64748B';
-  ctx.font = `500 13.5px ${SANS}`;
-  ctx.fillText(
-    (payload.corporatePaid ?? 0) > 0 ? '(Tf + QRIS + Corp)' : '(Tf + QRIS)',
-    fx + 178 + nonTunaiWidth + 10,
-    line2Y
-  );
+  footerSaldoItems.forEach((item, i) => {
+    const colIdx = i % 2;
+    const rowIdx = Math.floor(i / 2);
+    const cellX = fx + gridPadX + colIdx * (cellW + colGapX);
+    const cy = gridStartY + rowIdx * footerLineStep;
 
-  ctx.fillStyle = '#92400E';
-  ctx.font = `700 15px ${SANS}`;
-  ctx.fillText(loanIn > 0 ? 'Pinjaman Masuk:' : 'Tagihan Corp:', fx + 20, line3Y);
-  const line3Amount = loanIn > 0 ? loanIn : (payload.corporateUnpaid ?? payload.corporateTotal);
-  const line3Text = formatRupiah(line3Amount);
-  ctx.fillStyle = loanIn > 0 ? '#BE123C' : '#B45309';
-  ctx.font = `800 17.5px ${MONO}`;
-  ctx.fillText(line3Text, fx + 178, line3Y);
-  const line3Width = ctx.measureText(line3Text).width;
-  ctx.fillStyle = loanIn > 0 ? '#BE123C' : '#B45309';
-  ctx.font = `500 12.5px ${SANS}`;
-  ctx.fillText(
+    ctx.textBaseline = 'middle';
+    ctx.font = `800 19.5px ${MONO}`;
+    const valueW = ctx.measureText(item.value).width;
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = item.labelColor;
+    ctx.font = `700 18px ${SANS}`;
+    const labelW = ctx.measureText(item.label).width;
+
+    if (item.note) {
+      ctx.font = `500 13.5px ${SANS}`;
+      const noteW = ctx.measureText(item.note).width;
+      const fitsInline = labelW + 8 + noteW + 14 + valueW <= cellW;
+      if (fitsInline) {
+        ctx.fillStyle = item.labelColor;
+        ctx.font = `700 18px ${SANS}`;
+        ctx.fillText(item.label, cellX, cy);
+        ctx.fillStyle = '#64748B';
+        ctx.font = `500 13.5px ${SANS}`;
+        ctx.fillText(item.note, cellX + labelW + 8, cy);
+      } else {
+        ctx.fillStyle = item.labelColor;
+        ctx.font = `700 17px ${SANS}`;
+        ctx.fillText(item.label, cellX, cy - 8);
+        ctx.fillStyle = '#64748B';
+        ctx.font = `500 12.5px ${SANS}`;
+        ctx.fillText(item.note, cellX, cy + 10);
+      }
+    } else {
+      ctx.fillStyle = item.labelColor;
+      ctx.font = `700 18px ${SANS}`;
+      ctx.fillText(item.label, cellX, cy);
+    }
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = item.valueColor;
+    ctx.font = `800 19.5px ${MONO}`;
+    ctx.fillText(item.value, cellX + cellW, cy);
+  });
+
+  // Full-width Balance Reconciliation Strip directly inside footer
+  const ry = fy + mainFooterH;
+  const isBal = payload.saldoTunai + payload.saldoNonTunai === payload.saldoBersih &&
+    totalKasMasuk - payload.totalPengeluaran === payload.saldoBersih;
+  ctx.fillStyle = isBal ? '#ECFDF5' : '#FEF2F2';
+  ctx.fillRect(PAD_X, ry, CONTENT_W, reconStripH);
+  ctx.strokeStyle = isBal ? '#A7F3D0' : '#FECACA';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(PAD_X, ry);
+  ctx.lineTo(PAD_X + CONTENT_W, ry);
+  ctx.stroke();
+
+  const reconText =
     loanIn > 0
-      ? '(Bukan omzet)'
-      : (payload.corporatePaid ?? 0) > 0
-        ? `(Piutang · Lunas ${formatRupiah(payload.corporatePaid!)})`
-        : '(Piutang)',
-    fx + 178 + line3Width + 8,
-    line3Y
+      ? `Rekonsiliasi Balance: Pemasukan Usaha ${formatRupiah(payload.totalPemasukan)} + Pinjaman ${formatRupiah(loanIn)} − Pengeluaran ${formatRupiah(payload.totalPengeluaran)} = Saldo Kas ${formatRupiah(payload.saldoBersih)}  |  Tunai ${formatRupiah(payload.saldoTunai)} + Non-Tunai ${formatRupiah(payload.saldoNonTunai)} = ${formatRupiah(payload.saldoTunai + payload.saldoNonTunai)} ${isBal ? '✓' : '!'}`
+      : `Rekonsiliasi Balance: Pemasukan ${formatRupiah(payload.totalPemasukan)} − Pengeluaran ${formatRupiah(payload.totalPengeluaran)} = Saldo Kas ${formatRupiah(payload.saldoBersih)}  |  Tunai ${formatRupiah(payload.saldoTunai)} + Non-Tunai ${formatRupiah(payload.saldoNonTunai)} = ${formatRupiah(payload.saldoTunai + payload.saldoNonTunai)} ${isBal ? '✓' : '!'}`;
+  const reconFontSize = fitSingleLineFontSize(
+    ctx,
+    reconText,
+    CONTENT_W - 48,
+    '700',
+    SANS,
+    16.5,
+    12
   );
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = isBal ? '#065F46' : '#991B1B';
+  ctx.font = `700 ${reconFontSize}px ${SANS}`;
+  ctx.fillText(reconText, PAD_X + CONTENT_W / 2, ry + reconStripH / 2);
 
   ctx.restore();
 
@@ -853,42 +1153,48 @@ export async function downloadDailyReportAsJpg(
   ctx.stroke();
   ctx.restore();
 
-  // Optional Catatan / Notes Harian Box (excluded from totals)
+  // Optional Catatan / Notes Harian Box (excluded from totals, matching reference box model)
   if (noteLines.length > 0) {
     const noteY = tableTop + tableTotalH + notesGap;
     ctx.save();
-    drawRoundedRect(ctx, PAD_X, noteY, CONTENT_W, notesBoxH, 12);
-    ctx.fillStyle = '#FFFBEB';
+    drawRoundedRect(ctx, PAD_X, noteY, CONTENT_W, notesBoxH, 16);
+    ctx.fillStyle = '#FFFDF2';
     ctx.fill();
     ctx.strokeStyle = '#FDE68A';
     ctx.lineWidth = 2;
     ctx.stroke();
-
-    ctx.clip();
-    ctx.fillStyle = '#D97706';
-    ctx.fillRect(PAD_X, noteY, 8, notesBoxH);
     ctx.restore();
 
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
     ctx.fillStyle = '#92400E';
-    ctx.font = `800 15px ${SANS}`;
-    ctx.fillText('CATATAN / NOTES HARIAN', PAD_X + 26, noteY + 16);
-
-    ctx.textAlign = 'right';
-    ctx.fillStyle = '#B45309';
-    ctx.font = `500 14px ${SANS}`;
-    ctx.fillText(
-      'Hanya sebagai catatan — tidak masuk perhitungan rekapitulasi',
-      PAD_X + CONTENT_W - 24,
-      noteY + 16
-    );
+    ctx.font = `700 19px ${SANS}`;
+    ctx.fillText('Catatan / Notes Harian', PAD_X + 24, noteY + 18);
 
     ctx.textAlign = 'left';
-    ctx.fillStyle = '#451A03';
-    ctx.font = `500 ${isUltraDense ? 13.5 : isDense ? 15 : 17}px ${SANS}`;
+    ctx.fillStyle = '#78350F';
     noteLines.forEach((line, idx) => {
-      ctx.fillText(line, PAD_X + 26, noteY + (isUltraDense ? 34 : 44) + idx * noteLineH);
+      const ly = noteY + 52 + idx * noteLineH;
+      const parsed = parseCorporateNoteLine(line);
+      if (!parsed) {
+        ctx.font = `500 ${noteFontSize}px ${SANS}`;
+        ctx.fillText(line, PAD_X + 24, ly);
+        return;
+      }
+      let lx = PAD_X + 24;
+      const segments: Array<{ text: string; bold: boolean }> = [
+        { text: parsed.kind === 'cod' ? 'Pengiriman COD ' : 'Pengiriman Corporate ', bold: false },
+        { text: parsed.companyPart, bold: true },
+        { text: ' Resi ', bold: false },
+        { text: parsed.resiPart, bold: true },
+        { text: ' sebesar ', bold: false },
+        { text: parsed.amountPart, bold: true },
+      ];
+      for (const seg of segments) {
+        ctx.font = `${seg.bold ? 700 : 400} ${noteFontSize}px ${SANS}`;
+        ctx.fillText(seg.text, lx, ly);
+        lx += ctx.measureText(seg.text).width;
+      }
     });
   }
 
@@ -900,12 +1206,13 @@ export async function downloadDailyReportAsJpg(
     padX: PAD_X,
     palette,
     downloadedAtLabel: formatNowLocalTz(),
+    downloadedByName: payload.downloadedByName,
   });
 
   // Convert to JPG & trigger automatic download
   const fileName = `KEUANGAN_${formatFilenameDate(payload.dateISO)}.jpg`;
   const blob = await new Promise<Blob | null>((resolve) =>
-    canvas.toBlob(resolve, 'image/jpeg', 0.94)
+    canvas.toBlob(resolve, 'image/jpeg', 0.95)
   );
   if (!blob) {
     throw new Error('Gagal membuat file JPG');

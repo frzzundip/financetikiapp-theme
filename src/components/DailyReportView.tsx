@@ -12,14 +12,16 @@ import {
   Check,
   Loader2,
   AlertCircle,
-  Pin,
   RotateCcw,
   StickyNote,
   ArrowRight,
   X,
   HandCoins,
 } from 'lucide-react';
+import { KpiCard, PiutangKpiCard } from './KpiCard';
+import { AppModal } from './AppModal';
 import { UserAvatarChip } from './UserAvatarChip';
+import { MarqueeText } from './MarqueeText';
 import { onAuthStateChanged } from 'firebase/auth';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
@@ -47,6 +49,7 @@ import {
 import {
   formatDateID,
   formatDateTimeWithTzID,
+  formatRestoredBadgeID,
   formatRupiah,
   formatTimeWithTzID,
   getTodayISO,
@@ -60,6 +63,7 @@ import {
   computeFinancialTotals,
   formatTikikuNotes,
   isCorporateTransaction,
+  isCodTransaction,
   parseTikikuNotes,
   type TikikuBreakdown,
 } from '../lib/tikikuBreakdown';
@@ -67,6 +71,13 @@ import { saveDailyNote, type TransactionInputPayload } from '../lib/firestoreSer
 import { RupiahCell } from './RupiahCell';
 import { getActiveHolidayTheme } from '../lib/holidayTheme';
 import { getHolidayTitleFontClass } from '../lib/mascotAssets';
+import {
+  combineCorporateAndManualNotes,
+  formatCodNoteLine,
+  formatCorporateNoteLine,
+  parseCorporateNoteLine,
+  splitDailyNoteContent,
+} from '../lib/corporateNoteFormat';
 
 interface DailyReportViewProps {
   selectedDate: string;
@@ -82,6 +93,7 @@ interface DailyReportViewProps {
   onDeleteRow: (tx: FinancialTransaction) => Promise<void>;
   onUpdateStatus: (txId: string, status: TransactionStatus) => Promise<void>;
   onOpenCorporate: () => void;
+  onOpenCod?: () => void;
   onOpenUtang?: () => void;
   customCategories?: string[];
   onAddCustomCategory?: (name: string) => Promise<void>;
@@ -163,6 +175,7 @@ export function DailyReportView({
   onDeleteRow,
   onUpdateStatus,
   onOpenCorporate,
+  onOpenCod,
   onOpenUtang,
   customCategories = [],
   onAddCustomCategory,
@@ -228,7 +241,7 @@ export function DailyReportView({
 
     if (!firebaseLinked) {
       setDailyNoteMeta(serverDailyNote || null);
-      setDailyNoteText(serverDailyNote?.content || '');
+      setDailyNoteText(splitDailyNoteContent(serverDailyNote?.content || '').manualText);
       return;
     }
 
@@ -253,7 +266,7 @@ export function DailyReportView({
             const data = snap.data() as DailyNote;
             setDailyNoteMeta(data);
             if (!noteDirtyRef.current) {
-              setDailyNoteText(data.content || '');
+              setDailyNoteText(splitDailyNoteContent(data.content || '').manualText);
             }
           } else {
             setDailyNoteMeta(null);
@@ -279,13 +292,67 @@ export function DailyReportView({
   useEffect(() => {
     if (firebaseLinked || noteDirtyRef.current) return;
     setDailyNoteMeta(serverDailyNote || null);
-    setDailyNoteText(serverDailyNote?.content || '');
+    setDailyNoteText(splitDailyNoteContent(serverDailyNote?.content || '').manualText);
   }, [firebaseLinked, serverDailyNote]);
 
+  // Authoritative locked corporate lines for the selected date (ordered chronologically, bolded in UI)
+  const lockedCorporateNoteLines = useMemo(() => {
+    const parsedFromNote = splitDailyNoteContent(dailyNoteMeta?.content || '').corporateLines;
+    if (parsedFromNote.length > 0) return parsedFromNote;
+    // Fallback derive directly from day's corporate shipment transactions
+    return transactions
+      .filter((tx) => {
+        if (tx.date !== selectedDate) return false;
+        const idLower = (tx.id || '').toLowerCase();
+        if (idLower.startsWith('daily_pin_') && idLower.endsWith('_pengiriman_corporate')) return false;
+        return isCorporateTransaction(tx);
+      })
+      .sort((a, b) => (a.createdAt?.toMillis?.() ?? 0) - (b.createdAt?.toMillis?.() ?? 0))
+      .map((tx) =>
+        parseCorporateNoteLine(
+          formatCorporateNoteLine({
+            companyName: tx.description || '',
+            resi: tx.resi || tx.referenceNo || '-',
+            amount: tx.amount,
+          })
+        )!
+      )
+      .filter(Boolean);
+  }, [dailyNoteMeta?.content, transactions, selectedDate]);
+
+  // Authoritative locked COD lines for the selected date (ordered chronologically, bolded in UI)
+  const lockedCodNoteLines = useMemo(() => {
+    const parsedFromNote = splitDailyNoteContent(dailyNoteMeta?.content || '').codLines;
+    if (parsedFromNote.length > 0) return parsedFromNote;
+    return transactions
+      .filter((tx) => {
+        if (tx.date !== selectedDate) return false;
+        const idLower = (tx.id || '').toLowerCase();
+        if (idLower.startsWith('daily_pin_') && idLower.endsWith('_pengiriman_cod')) return false;
+        return isCodTransaction(tx);
+      })
+      .sort((a, b) => (a.createdAt?.toMillis?.() ?? 0) - (b.createdAt?.toMillis?.() ?? 0))
+      .map((tx) =>
+        parseCorporateNoteLine(
+          formatCodNoteLine({
+            destination: tx.destination || tx.recipient || tx.description || '',
+            resi: tx.resi || tx.referenceNo || '-',
+            amount: tx.amount,
+          })
+        )!
+      )
+      .filter(Boolean);
+  }, [dailyNoteMeta?.content, transactions, selectedDate]);
+
+  const combinedDailyNoteForExport = useMemo(
+    () => combineCorporateAndManualNotes(lockedCorporateNoteLines, dailyNoteText, lockedCodNoteLines),
+    [lockedCorporateNoteLines, lockedCodNoteLines, dailyNoteText]
+  );
+
   const handleSaveDailyNote = async () => {
-    const trimmed = dailyNoteText.trim();
-    const savedContent = (dailyNoteMeta?.content || '').trim();
-    if (trimmed === savedContent) {
+    const cleanManual = splitDailyNoteContent(dailyNoteText).manualText;
+    const savedManual = splitDailyNoteContent(dailyNoteMeta?.content || '').manualText;
+    if (cleanManual === savedManual) {
       noteDirtyRef.current = false;
       setNoteDirty(false);
       return;
@@ -295,10 +362,16 @@ export function DailyReportView({
     setNoteSaving(true);
     try {
       if (!firebaseLinked && onSaveDailyNoteServer) {
-        const saved = await onSaveDailyNoteServer(selectedDate, dailyNoteText);
+        const saved = await onSaveDailyNoteServer(selectedDate, cleanManual);
         setDailyNoteMeta(saved);
+        setDailyNoteText(splitDailyNoteContent(saved.content || '').manualText);
       } else {
-        await saveDailyNote(selectedDate, dailyNoteText, currentUserId, currentUserName);
+        await saveDailyNote(
+          selectedDate,
+          combineCorporateAndManualNotes(lockedCorporateNoteLines, cleanManual, lockedCodNoteLines),
+          currentUserId,
+          currentUserName
+        );
       }
       noteDirtyRef.current = false;
       setNoteDirty(false);
@@ -488,7 +561,43 @@ export function DailyReportView({
     };
   }, [dateTransactions]);
 
-  // Match the 6 pinned default slots (excluding individual corporate rows from extraRows so they never duplicate)
+  // Aggregate daily COD shipments (kept separated from extraRows so they never duplicate)
+  const dailyCodSummary = useMemo(() => {
+    const codTxs = dateTransactions.filter((tx) => {
+      const idLower = (tx.id || '').toLowerCase();
+      if (idLower.startsWith('daily_pin_') && idLower.endsWith('_pengiriman_cod')) return false;
+      return isCodTransaction(tx);
+    });
+    let total = 0;
+    let paid = 0;
+    let unpaid = 0;
+    let latestTx: FinancialTransaction | null = null;
+    let latestMs = 0;
+
+    for (const tx of codTxs) {
+      if (tx.type === 'pemasukan') {
+        total += tx.amount;
+        if (tx.status === 'terverifikasi') paid += tx.amount;
+        else unpaid += tx.amount;
+      }
+      const ms = tx.updatedAt?.toMillis?.() ?? tx.createdAt?.toMillis?.() ?? 0;
+      if (ms >= latestMs) {
+        latestMs = ms;
+        latestTx = tx;
+      }
+    }
+
+    return {
+      items: codTxs,
+      count: codTxs.length,
+      total,
+      paid,
+      unpaid,
+      latestTx,
+    };
+  }, [dateTransactions]);
+
+  // Match the pinned default slots (excluding individual corporate & COD rows from extraRows so they never duplicate)
   const { pinnedSlots, extraRows } = useMemo(() => {
     const claimedIds = new Set<string>();
     const slots = PINNED_DAILY_ITEMS.map((item) => {
@@ -510,7 +619,7 @@ export function DailyReportView({
     });
 
     const others = dateTransactions.filter(
-      (tx) => !claimedIds.has(tx.id) && !isCorporateTransaction(tx)
+      (tx) => !claimedIds.has(tx.id) && !isCorporateTransaction(tx) && !isCodTransaction(tx)
     );
     return { pinnedSlots: slots, extraRows: others };
   }, [dateTransactions, selectedDate]);
@@ -637,6 +746,12 @@ export function DailyReportView({
       pengeluaranOperasional: fin.pengeluaranOperasional,
       pinjamanMasuk: fin.pinjamanMasuk,
       pembayaranUtang: fin.pembayaranUtang,
+      totalKasMasuk: fin.totalKasMasuk,
+      tunaiIn: fin.tunaiIn,
+      tunaiOut: fin.tunaiOut,
+      nonTunaiTransfer: fin.nonTunaiTransfer,
+      nonTunaiQris: fin.nonTunaiQris,
+      nonTunaiOut: fin.nonTunaiOut,
       saldo: fin.saldoKas,
       saldoTunai: fin.saldoTunai,
       saldoNonTunai: fin.saldoNonTunai,
@@ -645,6 +760,9 @@ export function DailyReportView({
       corporateTotal: fin.corporateTotal,
       corporatePaid: fin.corporatePaid,
       corporateUnpaid: fin.corporateUnpaid,
+      codPaid: fin.codPaid,
+      codUnpaid: fin.codUnpaid,
+      isBalanced: fin.isBalanced,
       count: dateTransactions.length,
       latestTx,
     };
@@ -736,8 +854,13 @@ export function DailyReportView({
 
     // Skip no-op write if unchanged
     const isCorpPin = item.key === 'pengiriman_corporate';
+    const isCodPin = item.key === 'pengiriman_cod';
     const nextPaymentMethod = (
-      isCorpPin ? 'Tempo Korporat' : draft.paymentMethod || existingTx?.paymentMethod || 'Tunai / Kas'
+      isCorpPin
+        ? 'Tempo Korporat'
+        : isCodPin
+          ? 'COD (Bayar di Tujuan)'
+          : draft.paymentMethod || existingTx?.paymentMethod || 'Tunai / Kas'
     ) as PaymentMethod;
 
     if (existingTx) {
@@ -922,13 +1045,15 @@ export function DailyReportView({
           const cLatest = dailyCorporateSummary.latestTx;
           const corpNote =
             dailyCorporateSummary.count > 0
-              ? `${dailyCorporateSummary.count} pengiriman · Rincian di menu Pengiriman Corporate`
+              ? dailyCorporateSummary.unpaid > 0
+                ? `${dailyCorporateSummary.count} pengiriman · Piutang ${formatRupiah(dailyCorporateSummary.unpaid)}`
+                : `${dailyCorporateSummary.count} pengiriman · Rincian di menu Pengiriman Corporate`
               : 'Input rincian pengiriman hari ini pada menu Pengiriman Corporate';
           return {
             no: idx + 1,
             name: slot.item.label,
             category: 'Tagihan Tempo',
-            pemasukan: dailyCorporateSummary.total,
+            pemasukan: dailyCorporateSummary.paid,
             pengeluaran: 0,
             notes: corpNote,
             updatedTimeLabel: cLatest
@@ -936,8 +1061,34 @@ export function DailyReportView({
               : '',
             updatedByLabel: cLatest ? cLatest.updatedByName || cLatest.createdByName : '',
             isPinned: true,
-            isVerified: false,
+            isVerified: dailyCorporateSummary.count > 0 && dailyCorporateSummary.unpaid === 0,
             isCorporate: true,
+          };
+        }
+
+        if (slot.item.key === 'pengiriman_cod') {
+          const codLatest = dailyCodSummary.latestTx;
+          const codNote =
+            dailyCodSummary.count > 0
+              ? dailyCodSummary.unpaid > 0
+                ? `${dailyCodSummary.count} pengiriman · Piutang ${formatRupiah(dailyCodSummary.unpaid)}`
+                : `${dailyCodSummary.count} pengiriman · Rincian di menu Pengiriman COD`
+              : 'Input rincian pengiriman hari ini pada menu Pengiriman COD';
+          return {
+            no: idx + 1,
+            name: slot.item.label,
+            category: 'Pengiriman COD',
+            pemasukan: dailyCodSummary.paid,
+            pengeluaran: 0,
+            notes: codNote,
+            updatedTimeLabel: codLatest
+              ? formatTimeWithTzID(codLatest.updatedAt || codLatest.createdAt, codLatest.updatedTzId, codLatest.updatedTz)
+              : '',
+            updatedByLabel: codLatest ? codLatest.updatedByName || codLatest.createdByName : '',
+            isPinned: true,
+            isVerified: dailyCodSummary.count > 0 && dailyCodSummary.unpaid === 0,
+            isCorporate: false,
+            isCod: true,
           };
         }
 
@@ -1014,34 +1165,97 @@ export function DailyReportView({
           }),
           isDebt: isDebtRow,
           debtKind: debtBorrow ? 'borrow' : debtRepay ? 'repay' : undefined,
+          restoredLabel: formatRestoredBadgeID(tx) || undefined,
         };
       });
 
       const rows = [...pinnedExport, ...extraExport];
-      const exportFin = computeFinancialTotals(
-        rows.flatMap((r, idx) => {
-          const srcTx = idx >= pinnedSlots.length ? extraRows[idx - pinnedSlots.length] : pinnedSlots[idx]?.tx;
-          const base = {
-            id: srcTx?.id,
-            description: r.name,
-            category: r.category,
-            notes: r.notes,
-            status: r.isVerified ? 'terverifikasi' : 'tercatat',
-            paymentMethod: srcTx?.paymentMethod,
+      const exportDraftTransactions = [
+        ...dateTransactions.map((tx) => {
+          if (isCorporateTransaction(tx) || isCodTransaction(tx) || isDebtTransaction(tx)) {
+            return {
+              id: tx.id,
+              description: tx.description,
+              category: tx.category,
+              notes: tx.notes,
+              status: tx.status,
+              paymentMethod: tx.paymentMethod,
+              type: tx.type,
+              amount: tx.amount,
+            };
+          }
+          const pinnedMatch = pinnedSlots.find((s) => s.tx?.id === tx.id);
+          const draft = pinnedMatch ? drafts[`pin:${pinnedMatch.item.key}`] : drafts[tx.id];
+          if (!draft) {
+            return {
+              id: tx.id,
+              description: tx.description,
+              category: tx.category,
+              notes: tx.notes,
+              status: tx.status,
+              paymentMethod: tx.paymentMethod,
+              type: tx.type,
+              amount: tx.amount,
+            };
+          }
+          const inAmt = parseDigits(draft.pemasukan);
+          const outAmt = parseDigits(draft.pengeluaran);
+          const nextType: 'pemasukan' | 'pengeluaran' =
+            inAmt > 0 ? 'pemasukan' : outAmt > 0 ? 'pengeluaran' : tx.type;
+          const nextAmt = inAmt > 0 ? inAmt : outAmt > 0 ? outAmt : 0;
+          return {
+            id: tx.id,
+            description: pinnedMatch ? pinnedMatch.item.label : draft.description.trim() || tx.description,
+            category: pinnedMatch ? 'Default Harian' : draft.category || tx.category,
+            notes: draft.notes.trim(),
+            status: tx.status,
+            paymentMethod: draft.paymentMethod || tx.paymentMethod,
+            type: nextType,
+            amount: nextAmt,
           };
-          const out: Array<typeof base & { type: 'pemasukan' | 'pengeluaran'; amount: number }> = [];
-          if (r.pemasukan > 0) out.push({ ...base, type: 'pemasukan', amount: r.pemasukan });
-          if (r.pengeluaran > 0) out.push({ ...base, type: 'pengeluaran', amount: r.pengeluaran });
-          return out;
         }),
-        { includePaidCorporate: true }
-      );
+        ...pinnedSlots
+          .filter(
+            (s) =>
+              !s.tx &&
+              s.item.key !== 'pengiriman_corporate' &&
+              s.item.key !== 'pengiriman_cod'
+          )
+          .flatMap((s) => {
+            const draft = drafts[`pin:${s.item.key}`];
+            if (!draft) return [];
+            const inAmt = parseDigits(draft.pemasukan);
+            const outAmt = parseDigits(draft.pengeluaran);
+            if (inAmt <= 0 && outAmt <= 0) return [];
+            return [
+              {
+                id: s.docId,
+                description: s.item.label,
+                category: 'Default Harian',
+                notes: draft.notes.trim(),
+                status: 'tercatat' as const,
+                paymentMethod: draft.paymentMethod || 'Tunai / Kas',
+                type: (inAmt > 0 ? 'pemasukan' : 'pengeluaran') as 'pemasukan' | 'pengeluaran',
+                amount: inAmt > 0 ? inAmt : outAmt,
+              },
+            ];
+          }),
+      ];
+      const exportFin = computeFinancialTotals(exportDraftTransactions, {
+        includePaidCorporate: true,
+      });
 
       await downloadDailyReportAsJpg({
         dateISO: selectedDate,
         rows,
         totalPemasukan: exportFin.pemasukanDiterima,
         totalPengeluaran: exportFin.pengeluaran,
+        totalKasMasuk: exportFin.totalKasMasuk,
+        tunaiIn: exportFin.tunaiIn,
+        tunaiOut: exportFin.tunaiOut,
+        nonTunaiTransfer: exportFin.nonTunaiTransfer,
+        nonTunaiQris: exportFin.nonTunaiQris,
+        nonTunaiOut: exportFin.nonTunaiOut,
         saldoBersih: exportFin.saldoKas,
         saldoTunai: exportFin.saldoTunai,
         saldoNonTunai: exportFin.saldoNonTunai,
@@ -1050,6 +1264,8 @@ export function DailyReportView({
         corporateTotal: exportFin.corporateTotal,
         corporatePaid: exportFin.corporatePaid,
         corporateUnpaid: exportFin.corporateUnpaid,
+        codPaid: exportFin.codPaid,
+        codUnpaid: exportFin.codUnpaid,
         pinjamanMasuk: exportFin.pinjamanMasuk,
         pembayaranUtang: exportFin.pembayaranUtang,
         saldoUtang: unpaidDailyDebt.total,
@@ -1064,7 +1280,7 @@ export function DailyReportView({
         latestUpdatedBy: totals.latestTx
           ? totals.latestTx.updatedByName || totals.latestTx.createdByName
           : '',
-        dailyNote: dailyNoteText,
+        dailyNote: combinedDailyNoteForExport,
       });
     } catch {
       setRowError('Gagal membuat file gambar JPG laporan harian.');
@@ -1119,9 +1335,14 @@ export function DailyReportView({
               )}
             </span>
           </div>
-          <h2 className="text-xl font-bold text-slate-900">
-            Laporan Keuangan Harian — {formatDateID(selectedDate)}
-          </h2>
+          <div className="space-y-0.5">
+            <h2 className="text-xl font-bold text-slate-900 leading-tight">
+              Laporan Keuangan Harian
+            </h2>
+            <p className="text-xs font-semibold text-[#0040C0]">
+              {formatDateID(selectedDate)}
+            </p>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0 no-print">
@@ -1210,81 +1431,61 @@ export function DailyReportView({
 
       {/* Daily Summary KPI Row (6 cards including persistent Saldo Utang) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
-        <div className="bg-white border border-slate-200 rounded-xl px-4 py-3.5">
-          <p className="text-[11px] font-medium text-slate-500">Pemasukan Usaha</p>
-          <p className="text-base font-bold font-mono tabular-nums text-[#0040C0] mt-1">
-            {formatRupiah(totals.pemasukan)}
-          </p>
-          <p className="text-[11px] text-slate-400 mt-0.5 tabular-nums truncate">
-            {totals.pinjamanMasuk > 0
-              ? `+ Pinjaman: ${formatRupiah(totals.pinjamanMasuk)}`
-              : `Tanpa corp & utang · ${totals.count} baris`}
-          </p>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-xl px-4 py-3.5">
-          <p className="text-[11px] font-medium text-slate-500">Total Pengeluaran</p>
-          <p className="text-base font-bold font-mono tabular-nums text-[#DC2626] mt-1">
-            {formatRupiah(totals.pengeluaran)}
-          </p>
-          <p className="text-[11px] text-slate-400 mt-0.5 tabular-nums truncate">
-            {totals.pembayaranUtang > 0
-              ? `Termasuk bayar utang: ${formatRupiah(totals.pembayaranUtang)}`
-              : `Saldo Kas: ${formatRupiah(totals.saldo)}`}
-          </p>
-        </div>
-        <div className="bg-white border border-emerald-200/80 rounded-xl px-4 py-3.5">
-          <p className="text-[11px] font-medium text-emerald-800">Saldo Tunai</p>
-          <p
-            className={`text-base font-bold font-mono tabular-nums mt-1 ${
-              totals.saldoTunai >= 0 ? 'text-emerald-700' : 'text-[#DC2626]'
-            }`}
-          >
-            {formatRupiah(totals.saldoTunai)}
-          </p>
-          <p className="text-[11px] text-slate-500 mt-0.5 truncate">
-            Kas fisik di tangan
-          </p>
-        </div>
-        <div className="bg-white border border-indigo-200/80 rounded-xl px-4 py-3.5">
-          <p className="text-[11px] font-medium text-indigo-800">Saldo Non-Tunai</p>
-          <p className="text-base font-bold font-mono tabular-nums text-indigo-900 mt-1">
-            {formatRupiah(totals.saldoNonTunai)}
-          </p>
-          <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums truncate">
-            Tf: {formatRupiah(totals.tikikuTransfer)} · QRIS: {formatRupiah(totals.tikikuQris)}
-          </p>
-        </div>
-        <div className="bg-amber-50/60 border border-amber-200 rounded-xl px-4 py-3.5">
-          <p className="text-[11px] font-semibold text-amber-800">Tagihan Corporate</p>
-          <p className="text-base font-bold font-mono tabular-nums text-amber-700 mt-1">
-            {formatRupiah(totals.corporateUnpaid)}
-          </p>
-          <p className="text-[11px] text-amber-800/80 mt-0.5 tabular-nums truncate">
-            {totals.corporatePaid > 0
-              ? `Piutang · Lunas: ${formatRupiah(totals.corporatePaid)}`
-              : 'Piutang · terpisah dari saldo'}
-          </p>
-        </div>
-        <button
-          type="button"
+        <KpiCard
+          tone="blue"
+          label="Pemasukan Usaha"
+          value={formatRupiah(totals.pemasukan)}
+          sub={
+            totals.pinjamanMasuk > 0
+              ? `+ Pinj. ${formatRupiah(totals.pinjamanMasuk)} · Total ${formatRupiah(totals.totalKasMasuk)}`
+              : undefined
+          }
+        />
+        <KpiCard
+          tone="red"
+          label="Total Pengeluaran"
+          value={formatRupiah(totals.pengeluaran)}
+          sub={
+            totals.pembayaranUtang > 0
+              ? `Saldo Kas: ${formatRupiah(totals.saldo)} · Utang: ${formatRupiah(totals.pembayaranUtang)}`
+              : `Saldo Kas: ${formatRupiah(totals.saldo)}`
+          }
+        />
+        <KpiCard
+          tone={totals.saldoTunai >= 0 ? 'emerald' : 'red'}
+          label="Saldo Tunai"
+          value={formatRupiah(totals.saldoTunai)}
+          sub={`Masuk ${formatRupiah(totals.tunaiIn)} − Keluar ${formatRupiah(totals.tunaiOut)}`}
+        />
+        <KpiCard
+          tone="indigo"
+          label="Saldo Non-Tunai"
+          value={formatRupiah(totals.saldoNonTunai)}
+          sub={
+            totals.nonTunaiOut > 0
+              ? `Tf ${formatRupiah(totals.nonTunaiTransfer)} · QRIS ${formatRupiah(totals.nonTunaiQris)} − ${formatRupiah(totals.nonTunaiOut)}`
+              : `Tf: ${formatRupiah(totals.nonTunaiTransfer)} · QRIS: ${formatRupiah(totals.nonTunaiQris)}`
+          }
+        />
+        <PiutangKpiCard
+          corporateUnpaid={totals.corporateUnpaid}
+          codUnpaid={totals.codUnpaid}
+          corporatePaid={totals.corporatePaid}
+          codPaid={totals.codPaid}
+        />
+        <KpiCard
+          tone={unpaidDailyDebt.total > 0 ? 'rose' : 'slate'}
+          label="Saldo Utang Harian"
+          value={formatRupiah(unpaidDailyDebt.total)}
           onClick={() => onOpenUtang?.()}
-          className="text-left bg-red-50/50 border border-red-200 hover:border-red-400 hover:bg-red-50 rounded-xl px-4 py-3.5 transition-colors cursor-pointer"
-        >
-          <p className="text-[11px] font-semibold text-red-800 flex items-center justify-between gap-1">
-            <span className="inline-flex items-center gap-1">
-              <HandCoins className="w-3.5 h-3.5" />
-              Saldo Utang Harian
-            </span>
-            <ArrowRight className="w-3 h-3 text-red-500" />
-          </p>
-          <p className="text-base font-bold font-mono tabular-nums text-[#DC2626] mt-1">
-            {formatRupiah(unpaidDailyDebt.total)}
-          </p>
-          <p className="text-[11px] text-red-800/80 mt-0.5 tabular-nums truncate">
-            {unpaidDailyDebt.count} belum lunas
-            {unpaidDailyDebt.partialCount > 0 ? ` (${unpaidDailyDebt.partialCount} dicicil)` : ''} · Kelola
-          </p>
-        </button>
+          sub={
+            unpaidDailyDebt.count > 0
+              ? `${unpaidDailyDebt.count} belum lunas${
+                  unpaidDailyDebt.partialCount > 0 ? ` (${unpaidDailyDebt.partialCount} dicicil)` : ''
+                } · Kelola`
+              : 'Tidak ada utang aktif'
+          }
+        />
       </div>
 
       {/* Quick Pinjam Uang / Utang Harian Strip */}
@@ -1302,9 +1503,6 @@ export function DailyReportView({
               <HandCoins className="w-4 h-4 text-[#DC2626]" />
               <span className="text-xs font-bold text-slate-900">
                 Pinjam Uang / Utang Harian
-              </span>
-              <span className="text-[11px] text-slate-500 hidden sm:inline">
-                (saldo otomatis bertambah &amp; tersimpan lintas hari di menu Utang)
               </span>
             </div>
             <span className="text-[11px] font-semibold text-[#DC2626]">
@@ -1384,22 +1582,22 @@ export function DailyReportView({
             <thead>
               <tr className="bg-[#002B7F] text-white font-semibold">
                 <th className="text-center px-1.5 py-2.5 w-[4%] border-r border-white/15">No</th>
-                <th className="text-left px-2.5 py-2.5 w-[20%] border-r border-white/15">
+                <th className="text-left px-2.5 py-2.5 w-[18%] border-r border-white/15">
                   Nama Pengeluaran / Pemasukan
                 </th>
-                <th className="text-left px-2.5 py-2.5 w-[14%] border-r border-white/15">
+                <th className="text-left px-2.5 py-2.5 w-[16%] border-r border-white/15">
                   Kategori
                 </th>
                 <th className="text-right px-2 py-2.5 w-[13%] border-r border-white/15">
-                  Pemasukan (Rp)
+                  Pemasukan
                 </th>
                 <th className="text-right px-2 py-2.5 w-[13%] border-r border-white/15">
-                  Pengeluaran (Rp)
+                  Pengeluaran
                 </th>
-                <th className="text-left px-2.5 py-2.5 w-[16%] border-r border-white/15">
+                <th className="text-left px-2.5 py-2.5 w-[14%] border-r border-white/15">
                   Keterangan
                 </th>
-                <th className="text-left px-2 py-2.5 w-[12%] border-r border-white/15">
+                <th className="text-left px-2 py-2.5 w-[14%] border-r border-white/15">
                   Jam & Pengupdate
                 </th>
                 <th className="text-center px-1.5 py-2.5 w-[8%] no-print">Aksi</th>
@@ -1416,6 +1614,7 @@ export function DailyReportView({
                 const isSaving = savingKey === key;
                 const isSaved = savedKey === key;
                 const isCorpPin = item.key === 'pengiriman_corporate';
+                const isCodPin = item.key === 'pengiriman_cod';
 
                 return (
                   <tr
@@ -1425,7 +1624,9 @@ export function DailyReportView({
                         ? 'bg-emerald-50/35 hover:bg-emerald-50/55'
                         : isCorpPin
                           ? 'bg-amber-50/40 hover:bg-amber-50/65'
-                          : 'bg-slate-50/60 hover:bg-blue-50/30'
+                          : isCodPin
+                            ? 'bg-teal-50/40 hover:bg-teal-50/65'
+                            : 'bg-slate-50/60 hover:bg-blue-50/30'
                     }`}
                   >
                     <td className="px-1.5 py-2 text-center font-mono font-semibold text-slate-600 border-r border-slate-100 tabular-nums">
@@ -1435,12 +1636,7 @@ export function DailyReportView({
                     {/* Pinned Locked Name */}
                     <td className="px-2.5 py-2 border-r border-slate-100">
                       <div className="flex items-center gap-1.5 font-bold text-slate-900 tracking-tight min-w-0">
-                        <Pin
-                          className={`w-3 h-3 shrink-0 ${
-                            isCorpPin ? 'text-amber-600' : 'text-[#0040C0]'
-                          }`}
-                        />
-                        <span className="truncate">{item.label}</span>
+                        <MarqueeText>{item.label}</MarqueeText>
                       </div>
                     </td>
 
@@ -1451,22 +1647,21 @@ export function DailyReportView({
                           <span className="text-amber-800 font-semibold text-[11px]">
                             Tagihan Tempo
                           </span>
-                          <div className="text-[10px] text-amber-700/80">
-                            Terpisah dari saldo
-                          </div>
+                        </div>
+                      ) : isCodPin ? (
+                        <div className="leading-tight px-0.5">
+                          <span className="text-teal-800 font-semibold text-[11px]">
+                            Piutang COD
+                          </span>
                         </div>
                       ) : item.key === 'tikiku' ? (
                         <div className="leading-tight px-0.5">
-                          <span className="text-slate-500 italic">Default Harian</span>
                           <div className="text-[10px] text-[#0040C0] font-medium">
                             3 Kanal Pembayaran
                           </div>
                         </div>
                       ) : (
                         <div className="leading-tight space-y-0.5">
-                          <span className="block px-0.5 text-[10px] text-slate-500 italic">
-                            Default Harian
-                          </span>
                           <select
                             disabled={locked}
                             value={draft.paymentMethod || 'Tunai / Kas'}
@@ -1489,7 +1684,9 @@ export function DailyReportView({
                             aria-label={`Metode pembayaran ${item.label}`}
                             className="w-full py-0.5 text-[10px] font-semibold text-slate-700 bg-transparent focus:outline-none focus:text-[#0040C0] cursor-pointer disabled:cursor-default"
                           >
-                            {PAYMENT_METHODS.filter((m) => m !== 'Tempo Korporat').map((m) => (
+                            {PAYMENT_METHODS.filter(
+                              (m) => m !== 'Tempo Korporat' && m !== 'COD (Bayar di Tujuan)'
+                            ).map((m) => (
                               <option key={m} value={m}>
                                 {m}
                               </option>
@@ -1513,7 +1710,9 @@ export function DailyReportView({
                             </span>
                             {dailyCorporateSummary.count > 0 && (
                               <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold text-amber-800 tabular-nums shrink-0">
-                                <span>{formatRupiah(dailyCorporateSummary.total)}</span>
+                                {dailyCorporateSummary.unpaid > 0 && (
+                                  <span>Piutang {formatRupiah(dailyCorporateSummary.unpaid)}</span>
+                                )}
                                 <span className="font-sans text-[10px] font-medium text-amber-700/90">
                                   ({dailyCorporateSummary.count} pengiriman)
                                 </span>
@@ -1532,13 +1731,48 @@ export function DailyReportView({
                           </button>
                         </td>
                       </>
+                    ) : isCodPin ? (
+                      <>
+                        <td
+                          colSpan={4}
+                          onClick={onOpenCod}
+                          title="Klik untuk membuka menu Pengiriman COD pada tanggal ini"
+                          className="px-3.5 py-2.5 border-r border-teal-200/70 bg-teal-50/70 hover:bg-teal-100/70 transition-colors cursor-pointer"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold text-teal-900">
+                              Input rincian pengiriman hari ini pada menu Pengiriman COD
+                            </span>
+                            {dailyCodSummary.count > 0 && (
+                              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold text-teal-800 tabular-nums shrink-0">
+                                {dailyCodSummary.unpaid > 0 && (
+                                  <span>Piutang {formatRupiah(dailyCodSummary.unpaid)}</span>
+                                )}
+                                <span className="font-sans text-[10px] font-medium text-teal-700/90">
+                                  ({dailyCodSummary.count} pengiriman)
+                                </span>
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-1.5 py-1.5 text-center whitespace-nowrap no-print bg-teal-50/70">
+                          <button
+                            type="button"
+                            onClick={onOpenCod}
+                            className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-md bg-teal-600 hover:bg-teal-700 text-white text-[10px] font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            <span>Buka</span>
+                            <ArrowRight className="w-3 h-3" />
+                          </button>
+                        </td>
+                      </>
                     ) : (
                     <>
                     {/* Pemasukan (Rp) — auto-summed for TIKIKU from Tunai + Transfer + QRIS */}
                     <td className="p-0 border-r border-slate-100 bg-white align-middle">
                       {item.key === 'tikiku' ? (
                         <div
-                          title="Otomatis dihitung dari rincian Tunai + Transfer + QRIS di kolom Keterangan"
+                          title="Dihitung dari rincian Tunai + Transfer + QRIS di kolom Keterangan"
                           className="w-full px-2 py-2 flex items-center justify-between gap-1 font-mono text-[11px] tabular-nums font-semibold text-[#0040C0] bg-blue-50/35 whitespace-nowrap"
                         >
                           {parseDigits(draft.pemasukan) > 0 ? (
@@ -1716,8 +1950,8 @@ export function DailyReportView({
                         </span>
                       ) : tx ? (
                         <div className="leading-tight min-w-0">
-                          <div className="font-mono text-[11px] font-semibold text-slate-800 tabular-nums truncate">
-                            {formatTimeWithTzID(tx.updatedAt || tx.createdAt, tx.updatedTzId, tx.updatedTz)}
+                          <div className="font-mono text-[11px] font-semibold text-slate-800 tabular-nums">
+                            <MarqueeText>{formatTimeWithTzID(tx.updatedAt || tx.createdAt, tx.updatedTzId, tx.updatedTz)}</MarqueeText>
                           </div>
                           <UserAvatarChip
                             uid={tx.updatedBy || tx.createdBy}
@@ -1820,22 +2054,30 @@ export function DailyReportView({
                   return (
                     <tr
                       key={`group:${group.category}`}
-                      className="bg-indigo-50/90 border-t border-b border-indigo-200 font-bold text-[#002B7F]"
+                      className="bg-teal-50/75 border-t border-b border-teal-200/90 font-bold text-[#002B7F]"
                     >
-                      <td
-                        colSpan={3}
-                        className="px-3 py-1.5 text-[11px] uppercase tracking-wide border-r border-indigo-200/70"
-                      >
-                        Kategori: {group.category} ({group.items.length} baris)
-                      </td>
-                      <td className="px-2 py-1.5 text-[11px] text-[#0040C0] border-r border-indigo-200/70">
-                        <RupiahCell value={group.totalIn} showZeroDash />
-                      </td>
-                      <td className="px-2 py-1.5 text-[11px] text-[#DC2626] border-r border-indigo-200/70">
-                        <RupiahCell value={group.totalOut} showZeroDash />
-                      </td>
-                      <td colSpan={3} className="px-2.5 py-1.5 text-[10px] font-medium text-slate-500">
-                        Subtotal kategori
+                      <td colSpan={8} className="px-3 py-1.5 text-[11px]">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                          <span className="uppercase tracking-wide text-slate-900">
+                            Kategori: {group.category}
+                          </span>
+                          <span className="text-teal-300" aria-hidden="true">·</span>
+                          <span className="inline-flex flex-wrap items-center gap-x-2.5 text-[11px] font-semibold text-teal-800">
+                            <span className="text-[10px] font-medium text-teal-700/90 uppercase tracking-wider">
+                              Subtotal kategori
+                            </span>
+                            {group.totalIn > 0 && (
+                              <span className="font-mono font-bold tabular-nums text-teal-900">
+                                {group.totalOut > 0 ? 'Masuk ' : ''}Rp {group.totalIn.toLocaleString('id-ID')}
+                              </span>
+                            )}
+                            {group.totalOut > 0 && (
+                              <span className="font-mono font-bold tabular-nums text-teal-900">
+                                {group.totalIn > 0 ? 'Keluar ' : ''}Rp {group.totalOut.toLocaleString('id-ID')}
+                              </span>
+                            )}
+                          </span>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -1866,13 +2108,8 @@ export function DailyReportView({
                               debtBorrow ? 'text-[#BE123C]' : 'text-emerald-700'
                             }`}
                           />
-                          <span className="truncate">{tx.description}</span>
+                          <MarqueeText>{tx.description}</MarqueeText>
                         </div>
-                        <p className="text-[10px] text-slate-500 mt-0.5">
-                          {debtBorrow
-                            ? 'Otomatis dari Catat Pinjaman · menambah saldo'
-                            : 'Otomatis dari Pembayaran Utang · memotong saldo'}
-                        </p>
                       </td>
                       <td className="px-2.5 py-2.5 border-r border-slate-100">
                         <div
@@ -1884,7 +2121,6 @@ export function DailyReportView({
                         </div>
                         <div className="text-[10px] font-medium text-slate-600 mt-0.5">
                           {tx.paymentMethod}
-                          {debtBorrow ? ' · Bukan omzet' : ''}
                         </div>
                       </td>
                       <td className="px-2 py-2.5 border-r border-slate-100 font-semibold text-[#BE123C] text-[11px]">
@@ -1906,8 +2142,8 @@ export function DailyReportView({
                       </td>
                       <td className="px-2 py-2 border-r border-slate-100 whitespace-nowrap overflow-hidden">
                         <div className="leading-tight min-w-0">
-                          <div className="font-mono text-[11px] font-semibold text-slate-800 tabular-nums truncate">
-                            {formatTimeWithTzID(tx.updatedAt || tx.createdAt, tx.updatedTzId, tx.updatedTz)}
+                          <div className="font-mono text-[11px] font-semibold text-slate-800 tabular-nums">
+                            <MarqueeText>{formatTimeWithTzID(tx.updatedAt || tx.createdAt, tx.updatedTzId, tx.updatedTz)}</MarqueeText>
                           </div>
                           <UserAvatarChip
                             uid={tx.updatedBy || tx.createdBy}
@@ -1916,6 +2152,14 @@ export function DailyReportView({
                             className="max-w-full"
                             nameClassName="text-[11px] text-slate-600 font-medium"
                           />
+                          {(() => {
+                            const restoredLabel = formatRestoredBadgeID(tx);
+                            return restoredLabel ? (
+                              <div className="mt-0.5 text-[9.5px] font-medium text-emerald-700 leading-tight" title={restoredLabel}>
+                                <MarqueeText>{restoredLabel}</MarqueeText>
+                              </div>
+                            ) : null;
+                          })()}
                         </div>
                       </td>
                       <td className="px-1.5 py-2 text-center whitespace-nowrap no-print">
@@ -2193,8 +2437,8 @@ export function DailyReportView({
                         </span>
                       ) : (
                         <div className="leading-tight min-w-0">
-                          <div className="font-mono text-[11px] font-semibold text-slate-800 tabular-nums truncate">
-                            {formatTimeWithTzID(tx.updatedAt || tx.createdAt, tx.updatedTzId, tx.updatedTz)}
+                          <div className="font-mono text-[11px] font-semibold text-slate-800 tabular-nums">
+                            <MarqueeText>{formatTimeWithTzID(tx.updatedAt || tx.createdAt, tx.updatedTzId, tx.updatedTz)}</MarqueeText>
                           </div>
                           <UserAvatarChip
                             uid={tx.updatedBy || tx.createdBy}
@@ -2203,6 +2447,14 @@ export function DailyReportView({
                             className="max-w-full"
                             nameClassName="text-[11px] text-slate-600 font-medium"
                           />
+                          {(() => {
+                            const restoredLabel = formatRestoredBadgeID(tx);
+                            return restoredLabel ? (
+                              <div className="mt-0.5 text-[9.5px] font-medium text-emerald-700 leading-tight" title={restoredLabel}>
+                                <MarqueeText>{restoredLabel}</MarqueeText>
+                              </div>
+                            ) : null;
+                          })()}
                         </div>
                       )}
                     </td>
@@ -2410,7 +2662,7 @@ export function DailyReportView({
                     className="w-full px-3 py-2.5 bg-white/85 text-slate-700 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-1 focus:ring-inset focus:ring-[#0040C0]"
                   />
                 </td>
-                <td className="px-2 py-2 border-r border-slate-200 text-[11px] font-medium text-slate-500 truncate">
+                <td className="px-2 py-2 border-r border-slate-200 text-[11px] font-medium text-slate-500">
                   Kota Palu
                 </td>
                 <td className="px-1.5 py-1.5 text-center">
@@ -2430,27 +2682,42 @@ export function DailyReportView({
               <tr className="bg-slate-100 border-t-2 border-slate-300 font-bold text-slate-900">
                 <td
                   colSpan={3}
-                  className="px-3 py-3 text-right uppercase tracking-wide text-[11px] text-slate-600 border-r border-slate-200 truncate"
+                  className="px-3 py-3 text-right uppercase tracking-wide text-[11px] text-slate-600 border-r border-slate-200"
                 >
-                  Total Harian ({formatDateID(selectedDate)})
+                  <MarqueeText>Total Harian ({formatDateID(selectedDate)})</MarqueeText>
                 </td>
-                <td className="px-2 py-3 text-[11px] font-mono tabular-nums text-[#0040C0] border-r border-slate-200 whitespace-nowrap">
+                <td className="px-2 py-3 text-[11px] font-mono tabular-nums text-[#0040C0] border-r border-slate-200 whitespace-nowrap align-middle">
                   <div className="flex items-center justify-between gap-1">
                     <span className="shrink-0">Rp</span>
                     <span className="text-right">{totals.pemasukan.toLocaleString('id-ID')}</span>
                   </div>
+                  {totals.pinjamanMasuk > 0 && (
+                    <div className="mt-1 pt-1 border-t border-slate-200/90 space-y-0.5 text-[10px] font-sans leading-tight text-right">
+                      <div className="text-[#BE123C] font-semibold tabular-nums">
+                        + Pinj. {formatRupiah(totals.pinjamanMasuk)}
+                      </div>
+                      <div className="text-slate-900 font-bold tabular-nums">
+                        Total {formatRupiah(totals.totalKasMasuk)}
+                      </div>
+                    </div>
+                  )}
                 </td>
-                <td className="px-2 py-3 text-[11px] font-mono tabular-nums text-[#DC2626] border-r border-slate-200 whitespace-nowrap">
+                <td className="px-2 py-3 text-[11px] font-mono tabular-nums text-[#DC2626] border-r border-slate-200 whitespace-nowrap align-middle">
                   <div className="flex items-center justify-between gap-1">
                     <span className="shrink-0">Rp</span>
                     <span className="text-right">{totals.pengeluaran.toLocaleString('id-ID')}</span>
                   </div>
+                  {totals.pembayaranUtang > 0 && (
+                    <div className="mt-1 pt-1 border-t border-slate-200/90 text-[10px] font-sans text-emerald-700 font-semibold text-right tabular-nums">
+                      Utang {formatRupiah(totals.pembayaranUtang)}
+                    </div>
+                  )}
                 </td>
-                <td colSpan={3} className="px-3 py-2.5 text-left text-[11px]">
+                <td colSpan={3} className="px-3 py-2.5 text-left text-[11px] align-middle">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 leading-snug max-w-md">
                     <div
                       className="flex items-center justify-between gap-2 whitespace-nowrap"
-                      title="Sisa kas fisik di tangan"
+                      title={`Masuk ${formatRupiah(totals.tunaiIn)} − Keluar ${formatRupiah(totals.tunaiOut)}`}
                     >
                       <span className="font-sans font-medium text-slate-500">Saldo Tunai</span>
                       <span
@@ -2463,11 +2730,7 @@ export function DailyReportView({
                     </div>
                     <div
                       className="flex items-center justify-between gap-2 whitespace-nowrap"
-                      title={
-                        totals.corporatePaid > 0
-                          ? 'Transfer + QRIS + Corporate Lunas'
-                          : 'Transfer + QRIS'
-                      }
+                      title={`Tf ${formatRupiah(totals.nonTunaiTransfer)} + QRIS ${formatRupiah(totals.nonTunaiQris)}${totals.nonTunaiOut > 0 ? ` − Keluar ${formatRupiah(totals.nonTunaiOut)}` : ''}`}
                     >
                       <span className="font-sans font-medium text-slate-500">Non-Tunai</span>
                       <span className="font-mono font-bold tabular-nums text-indigo-900">
@@ -2476,21 +2739,21 @@ export function DailyReportView({
                     </div>
                     <div
                       className="flex items-center justify-between gap-2 whitespace-nowrap"
-                      title={
-                        totals.corporatePaid > 0
-                          ? `Piutang belum dibayar · Lunas ${formatRupiah(totals.corporatePaid)}`
-                          : 'Piutang Corporate belum dibayar'
-                      }
+                      title="Total kas (Saldo Tunai + Saldo Non-Tunai)"
                     >
-                      <span className="font-sans font-medium text-amber-800">Piutang Corp</span>
-                      <span className="font-mono font-bold tabular-nums text-amber-700">
-                        {formatRupiah(totals.corporateUnpaid)}
+                      <span className="font-sans font-bold text-slate-800">Total Saldo Kas</span>
+                      <span
+                        className={`font-mono font-extrabold tabular-nums ${
+                          totals.saldo >= 0 ? 'text-emerald-700' : 'text-[#DC2626]'
+                        }`}
+                      >
+                        {formatRupiah(totals.saldo)}
                       </span>
                     </div>
                     {totals.pinjamanMasuk > 0 && (
                       <div
                         className="flex items-center justify-between gap-2 whitespace-nowrap"
-                        title="Pinjaman masuk hari ini (tidak dihitung omzet)"
+                        title="Pinjaman masuk hari ini"
                       >
                         <span className="font-sans font-medium text-rose-700">Pinjaman</span>
                         <span className="font-mono font-bold tabular-nums text-[#BE123C]">
@@ -2498,6 +2761,24 @@ export function DailyReportView({
                         </span>
                       </div>
                     )}
+                    <div
+                      className="flex items-center justify-between gap-2 whitespace-nowrap"
+                      title="Piutang Corporate belum dibayar"
+                    >
+                      <span className="font-sans font-medium text-amber-800">Piutang Corp</span>
+                      <span className="font-mono font-bold tabular-nums text-amber-700">
+                        {formatRupiah(totals.corporateUnpaid)}
+                      </span>
+                    </div>
+                    <div
+                      className="flex items-center justify-between gap-2 whitespace-nowrap"
+                      title="Piutang COD menunggu paket sampai"
+                    >
+                      <span className="font-sans font-medium text-teal-800">Piutang COD</span>
+                      <span className="font-mono font-bold tabular-nums text-teal-700">
+                        {formatRupiah(totals.codUnpaid)}
+                      </span>
+                    </div>
                     {totals.pembayaranUtang > 0 && (
                       <div
                         className="flex items-center justify-between gap-2 whitespace-nowrap"
@@ -2512,22 +2793,65 @@ export function DailyReportView({
                   </div>
                 </td>
               </tr>
+              <tr className="bg-emerald-50/90 border-t border-emerald-200">
+                <td
+                  colSpan={8}
+                  className="px-4 py-2 text-center text-[11px] font-semibold text-emerald-900"
+                >
+                  {totals.pinjamanMasuk > 0 ? (
+                    <>
+                      Rekonsiliasi Balance: Pemasukan Usaha{' '}
+                      <span className="font-mono font-bold">{formatRupiah(totals.pemasukan)}</span>
+                      {' + Pinjaman '}
+                      <span className="font-mono font-bold">{formatRupiah(totals.pinjamanMasuk)}</span>
+                      {' − Pengeluaran '}
+                      <span className="font-mono font-bold">{formatRupiah(totals.pengeluaran)}</span>
+                      {' = Saldo Kas '}
+                      <span className="font-mono font-bold">{formatRupiah(totals.saldo)}</span>
+                      {'  |  Tunai '}
+                      <span className="font-mono font-bold">{formatRupiah(totals.saldoTunai)}</span>
+                      {' + Non-Tunai '}
+                      <span className="font-mono font-bold">{formatRupiah(totals.saldoNonTunai)}</span>
+                      {' = '}
+                      <span className="font-mono font-bold">
+                        {formatRupiah(totals.saldoTunai + totals.saldoNonTunai)}
+                      </span>
+                      {totals.isBalanced ? ' ✓' : ' !'}
+                    </>
+                  ) : (
+                    <>
+                      Rekonsiliasi Balance: Pemasukan{' '}
+                      <span className="font-mono font-bold">{formatRupiah(totals.pemasukan)}</span>
+                      {' − Pengeluaran '}
+                      <span className="font-mono font-bold">{formatRupiah(totals.pengeluaran)}</span>
+                      {' = Saldo Kas '}
+                      <span className="font-mono font-bold">{formatRupiah(totals.saldo)}</span>
+                      {'  |  Tunai '}
+                      <span className="font-mono font-bold">{formatRupiah(totals.saldoTunai)}</span>
+                      {' + Non-Tunai '}
+                      <span className="font-mono font-bold">{formatRupiah(totals.saldoNonTunai)}</span>
+                      {' = '}
+                      <span className="font-mono font-bold">
+                        {formatRupiah(totals.saldoTunai + totals.saldoNonTunai)}
+                      </span>
+                      {totals.isBalanced ? ' ✓' : ' !'}
+                    </>
+                  )}
+                </td>
+              </tr>
             </tfoot>
           </table>
         </div>
       </div>
 
       {/* Collaborative Daily Notes / Scratchpad (Excluded from Totals & Recap) */}
-      <div className="bg-amber-50/45 border border-amber-200/90 rounded-xl p-4 sm:p-5 space-y-2.5">
+      <div className="bg-amber-50/60 border border-amber-200 rounded-xl p-4 sm:p-5 space-y-2.5">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
           <div className="space-y-0.5">
             <div className="flex items-center gap-2 text-sm font-bold text-amber-950">
               <StickyNote className="w-4 h-4 text-amber-600 shrink-0" />
               <span>Catatan / Notes Harian</span>
             </div>
-            <p className="text-[11px] text-amber-900/75">
-              Hanya sebagai catatan rincian (contoh: beberapa transaksi transfer/QRIS) — tidak masuk ke perhitungan rekapitulasi.
-            </p>
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0 no-print">
@@ -2566,30 +2890,89 @@ export function DailyReportView({
           </div>
         </div>
 
-        <textarea
-          rows={6}
-          maxLength={5000}
-          value={dailyNoteText}
-          onChange={(e) => {
-            setDailyNoteText(e.target.value);
-            noteDirtyRef.current = true;
-            setNoteDirty(true);
-            setNoteSaved(false);
-          }}
-          onBlur={() => void handleSaveDailyNote()}
-          placeholder={
-            '1. Via TF Rp 90.000\n2. Via TF Rp 87.000\n3. Via QRIS Rp 89.000\n4. Via QRIS Rp 70.000\n5. Pengiriman Corporate Rp 26.000\n6. Pengiriman Corporate Rp 260.000'
-          }
-          className="w-full rounded-lg border border-amber-200 bg-white px-3.5 py-2.5 text-xs leading-relaxed text-slate-800 placeholder:text-slate-400 focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-500/20 resize-y"
-        />
+        <div className="rounded-lg border border-amber-200 bg-white overflow-hidden focus-within:border-amber-500 focus-within:ring-2 focus-within:ring-amber-500/20">
+          {(lockedCorporateNoteLines.length > 0 || lockedCodNoteLines.length > 0) && (
+            <div
+              className="select-text px-3.5 py-2.5 bg-amber-50/45 border-b border-amber-200/80 space-y-1 text-xs leading-relaxed text-slate-800"
+              aria-label="Baris Pengiriman Corporate dan COD (terkunci)"
+            >
+              {lockedCorporateNoteLines.map((item, idx) => (
+                <div
+                  key={`corp-${item.resiPart}-${idx}`}
+                  className="flex items-start justify-between gap-2"
+                >
+                  <p className="min-w-0 break-words">
+                    <span>Pengiriman Corporate </span>
+                    <strong className="font-bold text-slate-950">{item.companyPart}</strong>
+                    <span> Resi </span>
+                    <strong className="font-bold text-slate-950 tabular-nums">{item.resiPart}</strong>
+                    <span> sebesar </span>
+                    <strong className="font-bold text-slate-950 tabular-nums">{item.amountPart}</strong>
+                  </p>
+                  <span
+                    className="mt-0.5 text-amber-700/75 shrink-0 no-print"
+                    title="Baris dari menu Pengiriman Corporate (terkunci)"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                  </span>
+                </div>
+              ))}
+              {lockedCodNoteLines.map((item, idx) => (
+                <div
+                  key={`cod-${item.resiPart}-${idx}`}
+                  className="flex items-start justify-between gap-2"
+                >
+                  <p className="min-w-0 break-words">
+                    <span>Pengiriman COD </span>
+                    <strong className="font-bold text-teal-950">{item.companyPart}</strong>
+                    <span> Resi </span>
+                    <strong className="font-bold text-teal-950 tabular-nums">{item.resiPart}</strong>
+                    <span> sebesar </span>
+                    <strong className="font-bold text-teal-950 tabular-nums">{item.amountPart}</strong>
+                  </p>
+                  <span
+                    className="mt-0.5 text-teal-700/75 shrink-0 no-print"
+                    title="Baris dari menu Pengiriman COD (terkunci)"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <textarea
+            rows={lockedCorporateNoteLines.length > 0 || lockedCodNoteLines.length > 0 ? 4 : 6}
+            maxLength={4000}
+            value={dailyNoteText}
+            onChange={(e) => {
+              setDailyNoteText(e.target.value);
+              noteDirtyRef.current = true;
+              setNoteDirty(true);
+              setNoteSaved(false);
+            }}
+            onBlur={() => void handleSaveDailyNote()}
+            placeholder={
+              lockedCorporateNoteLines.length > 0 || lockedCodNoteLines.length > 0
+                ? 'Ketik catatan tambahan lainnya di sini...'
+                : '1. Via TF Rp 90.000\n2. Via TF Rp 87.000\n3. Via QRIS Rp 89.000\n4. Via QRIS Rp 70.000'
+            }
+            className="w-full bg-white px-3.5 py-2.5 text-xs leading-relaxed text-slate-800 placeholder:text-slate-400 focus:outline-none resize-y border-0"
+          />
+        </div>
       </div>
 
 
 
       {/* Delete / Reset Confirmation Modal */}
       {confirmDeleteTx && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/55 backdrop-blur-[2px]">
-          <div className={`bg-white w-full max-w-md rounded-2xl border ${holidayTheme.loginCardBorderClass} shadow-2xl overflow-hidden tiki-enter-daily`}>
+        <AppModal
+          onClose={() => {
+            setConfirmDeleteTx(null);
+            setConfirmResetLabel(null);
+          }}
+        >
+          <div className={`bg-white w-full max-w-md rounded-2xl border ${holidayTheme.loginCardBorderClass} shadow-2xl overflow-hidden`}>
             <div className="h-1.5 w-full" style={{ background: holidayTheme.accentGradientStyle }} />
             <div className="p-6">
               <div className="flex items-start justify-between gap-2 mb-2">
@@ -2618,7 +3001,7 @@ export function DailyReportView({
                 ) : (
                   <>
                     Hapus <span className="font-semibold text-slate-900">&ldquo;{confirmDeleteTx.description}&rdquo;</span> ({confirmDeleteTx.category}) senilai{' '}
-                    <span className="font-mono font-semibold text-slate-900">{formatRupiah(confirmDeleteTx.amount)}</span>? Rekap bulanan, tahunan, dan dashboard akan otomatis diperbarui.
+                    <span className="font-mono font-semibold text-slate-900">{formatRupiah(confirmDeleteTx.amount)}</span>? Data akan dipindahkan ke <strong>Riwayat Hapus</strong> dan dapat dipulihkan kembali.
                   </>
                 )}
               </p>
@@ -2648,7 +3031,7 @@ export function DailyReportView({
               </div>
             </div>
           </div>
-        </div>
+        </AppModal>
       )}
     </div>
   );

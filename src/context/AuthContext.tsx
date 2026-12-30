@@ -23,7 +23,7 @@ import type {
 } from '../types/finance';
 
 const LAST_ACTIVE_KEY = 'tiki_plw_last_active_at';
-export const SESSION_IDLE_MS = 3 * 60 * 60 * 1000; // 3 hours
+export const SESSION_IDLE_MS = 6 * 60 * 60 * 1000; // 6 hours
 const HEARTBEAT_THROTTLE_MS = 60 * 1000; // 1 minute
 
 const JSON_HEADERS = {
@@ -142,6 +142,25 @@ interface AuthContextValue {
     name?: string | null;
   }) => { displayName: string; username: string; avatarUrl?: string } | null;
   refreshAvatars: () => Promise<void>;
+  updateSessionUserLocal: (user: AppSessionUser) => void;
+  updateProfileInfo: (payload: {
+    displayName?: string;
+    branch?: string;
+    department?: string;
+    preferences?: AppSessionUser['preferences'];
+  }) => Promise<{ ok: boolean; error?: string }>;
+  changeUsername: (newUsername: string, currentPassword: string) => Promise<{ ok: boolean; error?: string }>;
+  linkGoogleAccountForVerification: () => Promise<{ ok: boolean; error?: string }>;
+  sendPasswordChangeOtp: () => Promise<{ ok: boolean; maskedEmail?: string; smtpConfigured?: boolean; error?: string }>;
+  changePassword: (params: {
+    newPassword: string;
+    currentPassword?: string;
+    otpCode?: string;
+    useGooglePopup?: boolean;
+  }) => Promise<{ ok: boolean; message?: string; error?: string }>;
+  requestPasswordResetOtp: (identifier: string) => Promise<{ ok: boolean; smtpConfigured?: boolean; message?: string; error?: string }>;
+  confirmPasswordResetOtp: (identifier: string, code: string, newPassword: string) => Promise<{ ok: boolean; username?: string; message?: string; error?: string }>;
+  resetPasswordWithGoogle: (newPassword: string) => Promise<{ ok: boolean; username?: string; message?: string; error?: string }>;
   signOutUser: (reason?: string) => Promise<void>;
   clearAuthError: () => void;
   clearExpiredNotice: () => void;
@@ -154,7 +173,10 @@ function toCompatProfile(user: AppSessionUser): UserProfile {
     uid: user.googleUid || user.id,
     displayName: user.displayName,
     role: user.role === 'direktur' ? 'direktur' : user.role === 'admin' ? 'admin' : 'karyawan',
-    branch: user.branch || 'Cabang Utama Kota Palu',
+    branch:
+      !user.branch || user.branch.trim().toLowerCase() === 'cabang utama kota palu'
+        ? 'Agen Utama Kota Palu'
+        : user.branch,
     department: user.department || 'Operasional Cabang',
     avatarUrl: user.avatarUrl || user.googleAvatarUrl,
     isActive: user.status === 'approved',
@@ -242,7 +264,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           uid: user.uid,
           displayName: (user.displayName || user.email?.split('@')[0] || 'Pegawai TIKI').slice(0, 100),
           role: isBootstrap ? 'admin' : 'karyawan',
-          branch: 'Cabang Utama Kota Palu',
+          branch: 'Agen Utama Kota Palu',
           department: isBootstrap ? 'Keuangan & Akuntansi' : 'Operasional Cabang',
           isActive: true,
           createdAt: serverTimestamp(),
@@ -306,7 +328,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => unsub();
   }, [provisionFirebaseProfile]);
 
-  // Initial server session check (enforces 3-hour post-exit timeout)
+  // Initial server session check (enforces 6-hour post-exit timeout)
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -331,7 +353,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (data.authenticated && data.user) {
           if (localExpired) {
             await signOutUser(
-              'Sesi Anda telah berakhir karena keluar lebih dari 3 jam. Silakan login kembali.'
+              'Sesi Anda telah berakhir karena keluar lebih dari 6 jam. Silakan login kembali.'
             );
           } else {
             setSessionUser(data.user);
@@ -342,7 +364,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         } else if (data.expired || localExpired) {
           clearStoredLastActive();
           setSessionExpiredNotice(
-            'Sesi Anda telah berakhir karena keluar lebih dari 3 jam. Silakan login kembali.'
+            'Sesi Anda telah berakhir karena keluar lebih dari 6 jam. Silakan login kembali.'
           );
           setSessionUser(null);
         } else {
@@ -364,7 +386,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [signOutUser]);
 
-  // 3-hour idle / away timer + activity heartbeat
+  // 6-hour idle / away timer + activity heartbeat
   const sessionUserId = sessionUser?.id || '';
   useEffect(() => {
     if (!sessionUserId) return;
@@ -382,7 +404,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         });
         if (resp.status === 401) {
           await signOutUser(
-            'Sesi Anda telah berakhir karena keluar lebih dari 3 jam. Silakan login kembali.'
+            'Sesi Anda telah berakhir karena keluar lebih dari 6 jam. Silakan login kembali.'
           );
           return;
         }
@@ -415,7 +437,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const last = getStoredLastActive();
       if (last > 0 && Date.now() - last > SESSION_IDLE_MS) {
         void signOutUser(
-          'Sesi Anda telah berakhir karena keluar lebih dari 3 jam. Silakan login kembali.'
+          'Sesi Anda telah berakhir karena keluar lebih dari 6 jam. Silakan login kembali.'
         );
         return;
       }
@@ -443,7 +465,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const last = getStoredLastActive();
       if (last > 0 && Date.now() - last > SESSION_IDLE_MS) {
         void signOutUser(
-          'Sesi Anda telah berakhir karena keluar lebih dari 3 jam. Silakan login kembali.'
+          'Sesi Anda telah berakhir karena keluar lebih dari 6 jam. Silakan login kembali.'
         );
       }
     }, 30_000);
@@ -501,7 +523,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       };
       if (data.expired) {
         await signOutUser(
-          'Sesi Anda telah berakhir karena keluar lebih dari 3 jam. Silakan login kembali.'
+          'Sesi Anda telah berakhir karena keluar lebih dari 6 jam. Silakan login kembali.'
         );
         return;
       }
@@ -902,7 +924,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     (route: string): boolean => {
       if (!sessionUser) return false;
       if (sessionUser.role === 'direktur' || sessionUser.role === 'admin') return true;
-      if (route === 'daily' || route === 'corporate') return true;
+      if (
+        route === 'daily' ||
+        route === 'corporate' ||
+        route === 'utang' ||
+        route === 'settings' ||
+        route === 'guide'
+      ) {
+        return true;
+      }
       return Boolean(
         Array.isArray(sessionUser.allowedMenus) &&
           sessionUser.allowedMenus.includes(route as LockableMenuRoute)
@@ -910,6 +940,209 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     },
     [sessionUser]
   );
+
+  const updateProfileInfo = async (payload: {
+    displayName?: string;
+    branch?: string;
+    department?: string;
+    preferences?: AppSessionUser['preferences'];
+  }): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const resp = await fetch('/api/auth/profile', {
+        method: 'PATCH',
+        headers: JSON_HEADERS,
+        credentials: 'include',
+        body: JSON.stringify(payload),
+      });
+      const data = (await resp.json()) as { ok?: boolean; user?: AppSessionUser; error?: string };
+      if (!resp.ok || !data.user) {
+        return { ok: false, error: data.error || 'Gagal menyimpan perubahan profil.' };
+      }
+      setSessionUser(data.user);
+      void refreshAvatars();
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Tidak dapat terhubung ke server.' };
+    }
+  };
+
+  const changeUsername = async (
+    newUsername: string,
+    currentPassword: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const resp = await fetch('/api/auth/username', {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        credentials: 'include',
+        body: JSON.stringify({ newUsername, currentPassword }),
+      });
+      const data = (await resp.json()) as { ok?: boolean; user?: AppSessionUser; error?: string };
+      if (!resp.ok || !data.user) {
+        return { ok: false, error: data.error || 'Gagal mengubah username.' };
+      }
+      setSessionUser(data.user);
+      void refreshAvatars();
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Tidak dapat terhubung ke server.' };
+    }
+  };
+
+  const linkGoogleAccountForVerification = async (): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const cred = await signInWithPopup(auth, googleProvider);
+      const idToken = await cred.user.getIdToken(true);
+      const resp = await fetch('/api/auth/email/link-google', {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        credentials: 'include',
+        body: JSON.stringify({ idToken }),
+      });
+      const data = (await resp.json()) as { ok?: boolean; user?: AppSessionUser; error?: string };
+      if (!resp.ok || !data.user) {
+        return { ok: false, error: data.error || 'Gagal menghubungkan akun Gmail.' };
+      }
+      setSessionUser(data.user);
+      void refreshAvatars();
+      return { ok: true };
+    } catch (err) {
+      const f = formatGoogleAuthError(err);
+      return { ok: false, error: f.message };
+    }
+  };
+
+  const sendPasswordChangeOtp = async (): Promise<{
+    ok: boolean;
+    maskedEmail?: string;
+    smtpConfigured?: boolean;
+    error?: string;
+  }> => {
+    try {
+      const resp = await fetch('/api/auth/email/send-verification', {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        credentials: 'include',
+        body: JSON.stringify({}),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        maskedEmail?: string;
+        smtpConfigured?: boolean;
+        error?: string;
+      };
+      if (!resp.ok) {
+        return {
+          ok: false,
+          smtpConfigured: data.smtpConfigured,
+          error: data.error || 'Gagal mengirim kode verifikasi ke Gmail.',
+        };
+      }
+      return { ok: true, maskedEmail: data.maskedEmail, smtpConfigured: true };
+    } catch {
+      return { ok: false, error: 'Tidak dapat terhubung ke server.' };
+    }
+  };
+
+  const changePassword = async (params: {
+    newPassword: string;
+    currentPassword?: string;
+    otpCode?: string;
+    useGooglePopup?: boolean;
+  }): Promise<{ ok: boolean; message?: string; error?: string }> => {
+    try {
+      let googleIdToken: string | undefined;
+      if (params.useGooglePopup) {
+        const provider = sessionUser?.googleEmail
+          ? createGoogleProvider({ loginHint: sessionUser.googleEmail })
+          : googleProvider;
+        const cred = await signInWithPopup(auth, provider);
+        googleIdToken = await cred.user.getIdToken(true);
+      }
+      const resp = await fetch('/api/auth/password/change', {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        credentials: 'include',
+        body: JSON.stringify({
+          newPassword: params.newPassword,
+          currentPassword: params.currentPassword,
+          otpCode: params.otpCode,
+          googleIdToken,
+        }),
+      });
+      const data = (await resp.json()) as { ok?: boolean; message?: string; error?: string };
+      if (!resp.ok) {
+        return { ok: false, error: data.error || 'Gagal mengganti password.' };
+      }
+      return { ok: true, message: data.message || 'Password berhasil diperbarui.' };
+    } catch (err) {
+      if (params.useGooglePopup) {
+        return { ok: false, error: formatGoogleAuthError(err).message };
+      }
+      return { ok: false, error: 'Tidak dapat terhubung ke server.' };
+    }
+  };
+
+  const requestPasswordResetOtp = async (identifier: string) => {
+    try {
+      const resp = await fetch('/api/auth/forgot-password/request', {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        credentials: 'include',
+        body: JSON.stringify({ identifier }),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        smtpConfigured?: boolean;
+        message?: string;
+        error?: string;
+      };
+      if (!resp.ok) {
+        return { ok: false, smtpConfigured: data.smtpConfigured, error: data.error || 'Gagal mengirim kode reset.' };
+      }
+      return { ok: true, smtpConfigured: data.smtpConfigured, message: data.message };
+    } catch {
+      return { ok: false, error: 'Tidak dapat terhubung ke server.' };
+    }
+  };
+
+  const confirmPasswordResetOtp = async (identifier: string, code: string, newPassword: string) => {
+    try {
+      const resp = await fetch('/api/auth/forgot-password/confirm', {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        credentials: 'include',
+        body: JSON.stringify({ identifier, code, newPassword }),
+      });
+      const data = (await resp.json()) as { ok?: boolean; username?: string; message?: string; error?: string };
+      if (!resp.ok) {
+        return { ok: false, error: data.error || 'Gagal mereset password.' };
+      }
+      return { ok: true, username: data.username, message: data.message };
+    } catch {
+      return { ok: false, error: 'Tidak dapat terhubung ke server.' };
+    }
+  };
+
+  const resetPasswordWithGoogle = async (newPassword: string) => {
+    try {
+      const cred = await signInWithPopup(auth, googleProvider);
+      const idToken = await cred.user.getIdToken(true);
+      const resp = await fetch('/api/auth/forgot-password/google-reset', {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        credentials: 'include',
+        body: JSON.stringify({ idToken, newPassword }),
+      });
+      const data = (await resp.json()) as { ok?: boolean; username?: string; message?: string; error?: string };
+      if (!resp.ok) {
+        return { ok: false, error: data.error || 'Gagal mereset password dengan akun Google.' };
+      }
+      return { ok: true, username: data.username, message: data.message };
+    } catch (err) {
+      return { ok: false, error: formatGoogleAuthError(err).message };
+    }
+  };
 
   return (
     <AuthContext.Provider
@@ -944,6 +1177,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         updateProfileAvatar,
         resolveUserAvatar,
         refreshAvatars,
+        updateSessionUserLocal: (u) => setSessionUser(u),
+        updateProfileInfo,
+        changeUsername,
+        linkGoogleAccountForVerification,
+        sendPasswordChangeOtp,
+        changePassword,
+        requestPasswordResetOtp,
+        confirmPasswordResetOtp,
+        resetPasswordWithGoogle,
         signOutUser,
         clearAuthError: () => setAuthError(null),
         clearExpiredNotice: () => setSessionExpiredNotice(null),

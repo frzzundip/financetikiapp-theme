@@ -5,9 +5,9 @@ interface TikiLogoProps {
 }
 
 /**
- * Crisp transparent PNG TIKI logo — zero rectangular white box!
- * - On dark/themed backgrounds: uses white-outlined authentic blue+red PNG so every letter pops clearly.
- * - On light backgrounds: uses pure transparent original blue+red PNG.
+ * Official TIKI national logo — zero white sticker outline ("list"), zero box.
+ * - On dark/themed backgrounds: uses clean reverse solid-white monochrome PNG per national brand guidelines.
+ * - On light backgrounds: uses clean original blue+red PNG.
  */
 export function TikiLogo({
   variant = 'light',
@@ -16,29 +16,30 @@ export function TikiLogo({
 }: TikiLogoProps) {
   const isDark = variant === 'dark';
 
+  // Proportioned for the wide 5:1 horizontal logo (520×105) so it stays crisp and never oversized
   const heightClass =
     size === 'sm'
-      ? 'h-8'
+      ? 'h-5'
       : size === 'lg'
-        ? 'h-12'
-        : 'h-9';
+        ? 'h-7'
+        : 'h-6';
 
   const src = isDark
-    ? '/assets/tiki-logo-darkbg.png'
+    ? '/assets/tiki-logo-white.png'
     : '/assets/tiki-logo-lightbg.png';
 
   return (
-    <div className="inline-flex items-center gap-3 select-none shrink-0">
+    <div className="inline-flex items-center gap-2.5 select-none shrink-0">
       <img
         src={src}
         alt="Logo TIKI"
         referrerPolicy="no-referrer"
-        className={`${heightClass} w-auto object-contain select-none pointer-events-none drop-shadow-[0_2px_6px_rgba(0,0,0,0.28)]`}
+        className={`${heightClass} w-auto object-contain select-none pointer-events-none`}
       />
 
       {showSubtitle && (
         <div
-          className={`flex flex-col leading-tight border-l pl-3 ${
+          className={`flex flex-col leading-tight border-l pl-2.5 ${
             isDark ? 'border-white/30' : 'border-slate-300/80'
           }`}
         >

@@ -28,18 +28,27 @@ import { Sidebar, type ActiveRoute } from './components/Sidebar';
 import { DashboardView } from './components/DashboardView';
 import { DailyReportView } from './components/DailyReportView';
 import { CorporateView } from './components/CorporateView';
+import { CodView } from './components/CodView';
 import { SubAgenView } from './components/SubAgenView';
 import { KeuanganKhususView } from './components/KeuanganKhususView';
 import { UtangView } from './components/UtangView';
 import { MonthlyReportView } from './components/MonthlyReportView';
 import { AnnualReportView } from './components/AnnualReportView';
+import { SettingsView } from './components/SettingsView';
+import { GuideView } from './components/GuideView';
+import { TrashView } from './components/TrashView';
 import { AccountApprovalsModal } from './components/AccountApprovalsModal';
 import { ProfilePhotoModal } from './components/ProfilePhotoModal';
 import { HolidayBannerStrip } from './components/HolidayDecorations';
 import { ThemeAmbientBackdrop, ThemeBottomShowcase } from './components/ThemeShellDecorations';
+import { LiveClockWeatherWidget } from './components/LiveClockWeatherWidget';
 import { TikiLogo } from './components/TikiLogo';
 import { TikiMascotSvg } from './components/TikiMascotSvg';
+import { MarqueeText } from './components/MarqueeText';
+import { WelcomeSplashOverlay } from './components/WelcomeSplashOverlay';
+import { useLiveWeatherClock } from './hooks/useLiveWeatherClock';
 import { getActiveHolidayTheme, getRouteMotionClass } from './lib/holidayTheme';
+import { setReportDownloaderName } from './lib/reportCanvasTheme';
 import { db } from './lib/firebase';
 import { getTodayISO } from './lib/formatters';
 import { sortTransactionsDesc } from './lib/firestoreService';
@@ -73,6 +82,7 @@ import {
   type FinanceMenu,
   type FinancialTransaction,
   type LockableMenuRoute,
+  type PaymentMethod,
   type TransactionStatus,
 } from './types/finance';
 
@@ -236,7 +246,7 @@ function LockedMenuRequestCard({
               </p>
             )}
             <p className="text-amber-700/90">
-              Menu ini akan terbuka otomatis begitu pengajuan Anda disetujui.
+              Menu ini akan terbuka begitu pengajuan Anda disetujui.
             </p>
             <div className="pt-2 flex flex-wrap gap-2">
               <button
@@ -347,6 +357,8 @@ function WorkspaceShell() {
   const [approvalsOpen, setApprovalsOpen] = useState(false);
   const [profilePhotoOpen, setProfilePhotoOpen] = useState(false);
   const [liveAccountsTick, setLiveAccountsTick] = useState(0);
+  const [liveTrashTick, setLiveTrashTick] = useState(0);
+  const liveWeather = useLiveWeatherClock();
 
   const [dailyMenu, setDailyMenu] = useState<FinanceMenu | null>(null);
   const [transactions, setTransactions] = useState<FinancialTransaction[]>([]);
@@ -571,6 +583,9 @@ function WorkspaceShell() {
       onDebtDelete: ({ id }) => {
         removeDebtInState(id);
       },
+      onTrashUpdate: () => {
+        setLiveTrashTick((n) => n + 1);
+      },
       onAvatarUpdate: () => {
         void refreshAvatars();
       },
@@ -584,6 +599,16 @@ function WorkspaceShell() {
           if (evt.kind === 'menu') {
             void loadServerData(true);
           }
+        }
+      },
+      onDataRestored: () => {
+        void refreshSessionUser();
+        void refreshAvatars();
+        void loadServerData(true);
+        setLiveTrashTick((n) => n + 1);
+        if (isManagerRef.current) {
+          void refreshPendingCount();
+          setLiveAccountsTick((n) => n + 1);
         }
       },
       onSessionRevoked: () => {
@@ -679,9 +704,13 @@ function WorkspaceShell() {
     }
   };
 
-  const handleUpdateTxStatus = async (txId: string, status: TransactionStatus) => {
+  const handleUpdateTxStatus = async (
+    txId: string,
+    status: TransactionStatus,
+    paymentMethod?: PaymentMethod
+  ) => {
     try {
-      const updated = await updateTransactionStatusServer(txId, status);
+      const updated = await updateTransactionStatusServer(txId, status, paymentMethod);
       upsertTxInState(updated);
       showToast(
         status === 'terverifikasi'
@@ -709,18 +738,27 @@ function WorkspaceShell() {
         ? 'Laporan Keuangan Harian'
         : activeRoute === 'corporate'
           ? `Pengiriman Corporate ${selectedYear}`
-          : activeRoute === 'sub_agen'
+          : activeRoute === 'cod'
+            ? `Pengiriman COD ${selectedYear}`
+            : activeRoute === 'sub_agen'
             ? `Rekap Sub Agen ${selectedYear}`
             : activeRoute === 'khusus'
               ? 'Keuangan Khusus'
               : activeRoute === 'monthly'
                 ? 'Rekapitulasi Bulanan'
-                : `Rekapitulasi Tahunan ${selectedYear}`;
+                : activeRoute === 'settings'
+                  ? 'Pengaturan Akun & Preferensi'
+                  : activeRoute === 'guide'
+                    ? 'Panduan Penggunaan'
+                    : activeRoute === 'trash'
+                      ? 'Riwayat Hapus'
+                      : `Rekapitulasi Tahunan ${selectedYear}`;
 
   const roleHeaderLabel =
     role === 'direktur' ? 'Direktur TIKI PLW' : role === 'admin' ? 'Admin Penuh' : 'Karyawan';
 
   const holidayTheme = getActiveHolidayTheme();
+  setReportDownloaderName(effectiveName);
 
   return (
     <div className="min-h-screen flex bg-[#F4F6FA] text-slate-900">
@@ -744,14 +782,27 @@ function WorkspaceShell() {
       />
 
       <div className="relative flex-1 min-w-0 flex flex-col overflow-x-clip">
-        {/* Full-viewport themed ambient canvas (center & side edges) */}
-        <ThemeAmbientBackdrop theme={holidayTheme} route={activeRoute} />
+        {/* Full-viewport themed ambient canvas (holiday + live weather atmosphere) */}
+        <ThemeAmbientBackdrop
+          theme={holidayTheme}
+          route={activeRoute}
+          weatherAtmosphere={
+            sessionUser.preferences?.weatherThemeEnabled === false
+              ? 'sunny'
+              : liveWeather.descriptor.atmosphere
+          }
+          hasWeather={
+            sessionUser.preferences?.weatherThemeEnabled === false
+              ? false
+              : Boolean(liveWeather.weather)
+          }
+        />
 
-        {/* Top Header Bar */}
+        {/* Top Header Bar (sticky — clock, date & weather stay visible while scrolling) */}
         <header
-          className="sticky top-0 z-30 backdrop-blur-md border-b px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4 no-print"
+          className="sticky top-0 z-30 backdrop-blur-md border-b px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2 sm:gap-4 no-print"
           style={{
-            background: `linear-gradient(90deg, rgba(255,255,255,0.92) 0%, ${holidayTheme.palette.light}e8 100%)`,
+            background: `linear-gradient(0deg, ${liveWeather.descriptor.headerOverlay}, ${liveWeather.descriptor.headerOverlay}), linear-gradient(90deg, rgba(255,255,255,0.92) 0%, ${holidayTheme.palette.light}e8 100%)`,
             borderColor: `${holidayTheme.palette.primary}40`,
           }}
         >
@@ -766,10 +817,10 @@ function WorkspaceShell() {
             </button>
             <div className="min-w-0">
               <div className="text-[11px] font-medium text-slate-500 hidden sm:block">
-                Cabang Utama Kota Palu / {roleHeaderLabel} (@{sessionUser.username})
+                Agen Utama Kota Palu / {roleHeaderLabel} (@{sessionUser.username})
               </div>
-              <h1 className="text-base sm:text-lg font-bold text-slate-900 truncate">
-                {pageTitle}
+              <h1 className="text-base sm:text-lg font-bold text-slate-900 min-w-0 max-w-[42vw] sm:max-w-[320px] md:max-w-[420px]">
+                <MarqueeText>{pageTitle}</MarqueeText>
               </h1>
             </div>
           </div>
@@ -794,7 +845,7 @@ function WorkspaceShell() {
             )}
 
             {/* Unlimited Year Selector (2024 and beyond) */}
-            {activeRoute !== 'daily' && (
+            {activeRoute !== 'daily' && activeRoute !== 'settings' && activeRoute !== 'guide' && activeRoute !== 'trash' && (
               <div className="flex items-center rounded-lg border border-slate-300 bg-white overflow-hidden">
                 <button
                   type="button"
@@ -832,17 +883,19 @@ function WorkspaceShell() {
               </div>
             )}
 
-            {activeRoute !== 'daily' && (
+            {activeRoute !== 'daily' && activeRoute !== 'settings' && activeRoute !== 'guide' && activeRoute !== 'trash' && (
               <button
                 type="button"
                 onClick={() => setActiveRoute('daily')}
-                className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-2 text-xs font-semibold rounded-lg bg-[#0040C0] hover:bg-[#002B7F] text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="hidden md:inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#0040C0] hover:bg-[#002B7F] text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <FileSpreadsheet className="w-4 h-4" />
-                <span className="hidden sm:inline">Input Laporan Harian</span>
-                <span className="sm:hidden">Input</span>
+                <span>Input Laporan Harian</span>
               </button>
             )}
+
+            {/* Always-visible top-right live clock, date & location weather */}
+            <LiveClockWeatherWidget state={liveWeather} variant="header" />
           </div>
         </header>
 
@@ -862,9 +915,20 @@ function WorkspaceShell() {
 
         {/* Main Content Viewport */}
         <main className="relative z-10 flex-1 px-3 sm:px-4 lg:px-5 py-5 max-w-[1600px] w-full mx-auto">
-          <HolidayBannerStrip theme={holidayTheme} route={activeRoute} />
+          <HolidayBannerStrip
+            theme={holidayTheme}
+            route={activeRoute}
+            weatherOverlay={liveWeather.descriptor.bannerOverlay}
+          />
           <div key={activeRoute} className={getRouteMotionClass(activeRoute)}>
-          {!routeAllowed && activeRoute !== 'daily' && activeRoute !== 'corporate' && activeRoute !== 'utang' ? (
+          {!routeAllowed &&
+          activeRoute !== 'daily' &&
+          activeRoute !== 'corporate' &&
+          activeRoute !== 'cod' &&
+          activeRoute !== 'utang' &&
+          activeRoute !== 'settings' &&
+          activeRoute !== 'guide' &&
+          activeRoute !== 'trash' ? (
             <LockedMenuRequestCard
               route={activeRoute as LockableMenuRoute}
               onBackToDaily={() => setActiveRoute('daily')}
@@ -913,6 +977,7 @@ function WorkspaceShell() {
                   onDeleteRow={handleDeleteTransaction}
                   onUpdateStatus={handleUpdateTxStatus}
                   onOpenCorporate={() => setActiveRoute('corporate')}
+                  onOpenCod={() => setActiveRoute('cod')}
                   onOpenUtang={() => setActiveRoute('utang')}
                   customCategories={customDailyCategories}
                   onAddCustomCategory={async (name) => {
@@ -962,6 +1027,31 @@ function WorkspaceShell() {
                     const created = await createTransactionServer(payload, customId);
                     upsertTxInState(created);
                     showToast('Pengiriman corporate berhasil disimpan & tersinkron live ke semua akun.');
+                  }}
+                  onUpdateRow={async (txId, payload) => {
+                    const updated = await updateTransactionServer(txId, payload);
+                    upsertTxInState(updated);
+                  }}
+                  onDeleteRow={handleDeleteTransaction}
+                  onUpdateStatus={handleUpdateTxStatus}
+                />
+              )}
+
+              {activeRoute === 'cod' && (
+                <CodView
+                  selectedYear={selectedYear}
+                  selectedMonth={selectedMonth}
+                  selectedDate={selectedDate}
+                  onChangeDate={handleChangeDate}
+                  onOpenDailyReport={() => setActiveRoute('daily')}
+                  transactions={dailyOnlyTransactions}
+                  currentUserId={effectiveUid}
+                  defaultBranch={profile.branch}
+                  isAdmin={isAdmin}
+                  onCreateRow={async (payload, customId) => {
+                    const created = await createTransactionServer(payload, customId);
+                    upsertTxInState(created);
+                    showToast('Pengiriman COD berhasil disimpan & tersinkron live ke semua akun.');
                   }}
                   onUpdateRow={async (txId, payload) => {
                     const updated = await updateTransactionServer(txId, payload);
@@ -1047,7 +1137,7 @@ function WorkspaceShell() {
                     upsertTxInState(res.createdTx);
                     showToast(
                       res.debt.status === 'sudah_terbayar'
-                        ? `Utang ke ${res.debt.lenderName} lunas & saldo otomatis terpotong.`
+                        ? `Utang ke ${res.debt.lenderName} lunas & saldo terpotong.`
                         : `Cicilan utang ke ${res.debt.lenderName} tercatat & sisa utang berkurang.`
                     );
                   }}
@@ -1068,7 +1158,7 @@ function WorkspaceShell() {
                     }
                     showToast(
                       status === 'sudah_terbayar'
-                        ? 'Utang ditandai lunas & saldo otomatis berkurang.'
+                        ? 'Utang ditandai lunas & saldo berkurang.'
                         : 'Status utang dikembalikan ke Belum Terbayar.'
                     );
                   }}
@@ -1111,12 +1201,49 @@ function WorkspaceShell() {
                   }}
                 />
               )}
+
+              {activeRoute === 'settings' && (
+                <SettingsView
+                  liveWeather={liveWeather}
+                  onEditAvatar={() => setProfilePhotoOpen(true)}
+                  onOpenApprovals={isDirektur || isAdmin ? () => setApprovalsOpen(true) : undefined}
+                  onOpenGuide={() => setActiveRoute('guide')}
+                  onToast={showToast}
+                />
+              )}
+
+              {activeRoute === 'guide' && (
+                <GuideView
+                  onNavigate={setActiveRoute}
+                  canAccessRoute={canAccessRoute}
+                />
+              )}
+
+              {activeRoute === 'trash' && (
+                <TrashView
+                  isAdmin={isDirektur || isAdmin}
+                  refreshSignal={liveTrashTick}
+                  onRestored={(item) => {
+                    void loadServerData(true);
+                    showToast(`"${item.title}" dipulihkan kembali ke ${item.sourceLabel}.`);
+                  }}
+                />
+              )}
             </>
           )}
           </div>
         </main>
 
-        <ThemeBottomShowcase theme={holidayTheme} route={activeRoute} />
+        <ThemeBottomShowcase
+          theme={holidayTheme}
+          route={activeRoute}
+          weatherOverlay={liveWeather.descriptor.bannerOverlay}
+          weatherLabel={
+            liveWeather.weather
+              ? `${liveWeather.location.city} ${liveWeather.weather.tempC}°C · ${liveWeather.descriptor.label}`
+              : undefined
+          }
+        />
       </div>
 
       {/* Director & Admin Approval & Notifications Modal */}
@@ -1164,10 +1291,19 @@ function WorkspaceShell() {
 }
 
 export default function App() {
+  const [showWelcome, setShowWelcome] = useState(true);
+  const welcomeTheme = useMemo(() => getActiveHolidayTheme(), []);
+
   return (
     <ErrorBoundary>
       <AuthProvider>
         <WorkspaceShell />
+        {showWelcome && (
+          <WelcomeSplashOverlay
+            theme={welcomeTheme}
+            onComplete={() => setShowWelcome(false)}
+          />
+        )}
       </AuthProvider>
     </ErrorBoundary>
   );

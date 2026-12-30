@@ -2,35 +2,90 @@ import type { HolidayMotif, HolidayRouteKey, HolidayTheme } from './holidayTheme
 
 export type MascotSlot = 'banner' | 'login' | 'footer' | 'riddle' | 'sidebar';
 
-const MASCOT_FILE = (num: number) => `/assets/mascot/mas_tiki_${num}.png`;
+const MASCOT_FILE = (numOrSlug: number | string) => `/assets/mascot/mas_tiki_${numOrSlug}.png`;
 
 /**
- * Maps each major holiday motif to an expressive Google Display Font class.
+ * Maps each major holiday motif (or its explicit yearly fontStyle variant)
+ * to an expressive Google Display Font class.
  * Normal monthly themes intentionally keep the crisp default Plus Jakarta Sans.
  */
 export function getHolidayTitleFontClass(theme: HolidayTheme | null): string {
   if (!theme || theme.isHoliday === false) return '';
+
+  // Honor explicit yearly fontStyle variant when provided by the holiday catalog
+  if (theme.fontStyle) {
+    switch (theme.fontStyle) {
+      case 'cinzel':
+        return 'font-holiday-cinzel';
+      case 'playfair':
+        return 'font-holiday-playfair';
+      case 'playfair-italic':
+        return 'font-holiday-playfair italic';
+      case 'righteous':
+        return 'font-holiday-righteous';
+      case 'fredoka':
+        return 'font-holiday-fredoka';
+      case 'script':
+        return 'font-holiday-script';
+      case 'serif':
+        return 'font-holiday-serif';
+      default:
+        break;
+    }
+  }
+
   const motif: HolidayMotif = theme.motif;
   switch (motif) {
     case 'newyear':
+    case 'waisak':
+    case 'pancasila':
+    case 'darmasamudra':
       return 'font-holiday-cinzel';
     case 'lebaran':
     case 'ramadhan':
     case 'iduladha':
     case 'islami':
+    case 'maulid':
+    case 'isramikraj':
+    case 'batik':
+    case 'buku':
+    case 'pers':
       return 'font-holiday-playfair';
     case 'natal':
     case 'hariibu':
     case 'nyepi':
+    case 'kartini':
+    case 'keluarga':
+    case 'lansia':
+    case 'paskah':
+    case 'jumatagung':
+    case 'kenaikan':
       return 'font-holiday-playfair italic';
-    case 'waisak':
-      return 'font-holiday-cinzel';
+    case 'valentine':
+      return 'font-holiday-script';
+    case 'tritura':
+    case 'kesaktian':
+    case 'veteran':
+    case 'kejaksaan':
+    case 'tni':
+      return 'font-holiday-serif';
     case 'hutri':
+    case 'hut_tiki':
     case 'sumpahpemuda':
     case 'pahlawan':
+    case 'buruh':
+    case 'kebangkitan':
+    case 'pramuka':
+    case 'pekerja':
+    case 'pasarmodal':
       return 'font-holiday-righteous';
     case 'imlek':
-    case 'paskah':
+    case 'gizi':
+    case 'tani':
+    case 'dokter':
+    case 'bidan':
+    case 'pmi':
+    case 'guru':
       return 'font-holiday-fredoka';
     default:
       return '';
@@ -39,7 +94,7 @@ export function getHolidayTitleFontClass(theme: HolidayTheme | null): string {
 
 /**
  * Official 3D Mas TIKI PNG resolver tailored to:
- * - Active major holiday costume (baju koko, Imlek changshan, Nyepi Bali, HUT RI flag, Pramuka, F1 finish)
+ * - Active major holiday costume (custom Batik, HUT TIKI, Natal, Guru, Dokter, TNI + official library poses)
  * - Active monthly theme (sprout April, flying hero May, speedboat July, flag August, etc.)
  * - Active menu route & slot (balanced placement across every page)
  */
@@ -57,21 +112,53 @@ export function getMascotSrcForTheme(
 
   // Holiday-priority 3D Mas TIKI costumes for hero/login/footer slots
   if (isHoliday && motif) {
-    const holidayCostume: Partial<Record<HolidayMotif, number>> = {
-      lebaran: 5,       // Baju koko putih salam
+    const holidayCostume: Partial<Record<HolidayMotif, number | string>> = {
+      // Custom generated transparent 3D holiday costumes
+      batik: 'batik',
+      kartini: 'batik',
+      hut_tiki: 'hut_tiki',
+      natal: 'natal',
+      guru: 'guru',
+      buku: 'guru',
+      dokter: 'dokter',
+      bidan: 'dokter',
+      pmi: 'dokter',
+      tni: 'tni',
+      veteran: 'tni',
+      kejaksaan: 'tni',
+      // Official TIKI 3D mascot library costumes
+      lebaran: 5,        // Baju koko putih salam
       ramadhan: 5,
       iduladha: 5,
       islami: 5,
-      imlek: 13,        // Changshan merah-emas Imlek
-      nyepi: 32,        // Adat Bali / udeng putih
-      hutri: 34,        // Bendera Merah Putih
-      sumpahpemuda: 42, // Seragam Pramuka
-      pahlawan: 18,     // Rompi merah gagah
-      natal: 18,        // Rompi merah hangat
-      hariibu: 16,      // Biru formal santun
-      paskah: 3,        // Pegang tunas hijau segar
-      waisak: 16,       // Santun formal
-      newyear: 38,      // Mobil balap + bendera finish Tahun Baru
+      maulid: 5,
+      isramikraj: 5,
+      imlek: 13,         // Changshan merah-emas Imlek
+      nyepi: 32,         // Adat Bali / udeng putih
+      hutri: 34,         // Bendera Merah Putih
+      pancasila: 34,
+      kebangkitan: 34,
+      kesaktian: 34,
+      sumpahpemuda: 42,  // Seragam Pramuka
+      pramuka: 42,
+      darmasamudra: 23,  // Speedboat / maritim
+      tani: 3,           // Pegang tunas hijau
+      gizi: 3,
+      paskah: 3,
+      pasarmodal: 22,    // Formal dinamis / profesional
+      pekerja: 22,
+      buruh: 22,
+      pers: 25,          // Editorial berpikir
+      tritura: 25,
+      pahlawan: 18,      // Rompi merah gagah
+      hariibu: 16,       // Biru formal santun
+      valentine: 16,
+      keluarga: 16,
+      lansia: 16,
+      jumatagung: 16,
+      kenaikan: 16,
+      waisak: 16,
+      newyear: 38,       // Mobil balap + bendera finish Tahun Baru
     };
 
     if (slot === 'login') {
@@ -123,6 +210,9 @@ export function getMascotSrcForTheme(
     case 'corporate':
       return MASCOT_FILE(21); // Driving TIKI cargo truck!
 
+    case 'cod':
+      return MASCOT_FILE(19); // Riding TIKI courier scooter!
+
     case 'sub_agen':
       return motif === 'jul_maritime' ? MASCOT_FILE(23) : MASCOT_FILE(12); // TIKI trolley box / speedboat
 
@@ -134,6 +224,15 @@ export function getMascotSrcForTheme(
 
     case 'annual':
       return MASCOT_FILE(40); // F1 checkered flag & speedometer ramp!
+
+    case 'settings':
+      return MASCOT_FILE(16); // Blue formal pose
+
+    case 'guide':
+      return MASCOT_FILE(25); // Explaining / thinking Mas TIKI 3D
+
+    case 'trash':
+      return MASCOT_FILE(16);
   }
 }
 
@@ -158,6 +257,7 @@ export function getMenuMascotPlacement(route: HolidayRouteKey): MenuMascotPlacem
     case 'annual':
       return { side: 'right', animClass: 'tiki-pop-pulse' };
     case 'corporate':
+    case 'cod':
       return { side: 'right', animClass: 'tiki-scooter-glide' };
     case 'khusus':
       return { side: 'left', animClass: 'tiki-mascot-bob' };

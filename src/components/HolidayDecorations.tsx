@@ -1,11 +1,13 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { HelpCircle, Eye, EyeOff } from 'lucide-react';
 import type { HolidayMotif, HolidayRouteKey, HolidayTheme } from '../lib/holidayTheme';
+import { buildRouteQuotePool } from '../lib/holidayQuotes';
 import {
   getHolidayTitleFontClass,
   getMenuMascotPlacement,
 } from '../lib/mascotAssets';
 import { TikiMascotSvg } from './TikiMascotSvg';
+import { MarqueeText } from './MarqueeText';
 
 function Sparkle({
   cx,
@@ -98,7 +100,9 @@ function RouteScenicAccent({ theme, route }: { theme: HolidayTheme; route: Holid
     theme.motif === 'lebaran' ||
     theme.motif === 'ramadhan' ||
     theme.motif === 'iduladha' ||
-    theme.motif === 'islami';
+    theme.motif === 'islami' ||
+    theme.motif === 'maulid' ||
+    theme.motif === 'isramikraj';
   const isLanternTheme = isIslamic || theme.motif === 'imlek' || theme.motif === 'waisak';
   const isHoliday = theme.isHoliday !== false;
 
@@ -132,7 +136,7 @@ function RouteScenicAccent({ theme, route }: { theme: HolidayTheme; route: Holid
               <path d="M108 12 A20 20 0 1 0 117 52 A15 15 0 1 1 108 12 Z" fill={primary} className="holiday-float" />
               <HangingLantern x={174} height={14} bodyColor={secondary} trimColor={primary} />
             </>
-          ) : theme.motif === 'hutri' ? (
+          ) : theme.motif === 'hutri' || theme.motif === 'pancasila' || theme.motif === 'kebangkitan' || theme.motif === 'kesaktian' ? (
             <>
               <path d="M0 12 Q105 32 210 12" fill="none" stroke="#FFFFFF" strokeWidth="1.6" opacity="0.85" />
               {[18, 56, 94, 132, 170].map((x, idx) => (
@@ -145,11 +149,83 @@ function RouteScenicAccent({ theme, route }: { theme: HolidayTheme; route: Holid
                 />
               ))}
             </>
+          ) : theme.motif === 'hut_tiki' ? (
+            <>
+              <FireworkBurst cx={44} cy={26} r={18} color="#FACC15" coreColor="#FFFFFF" />
+              <FireworkBurst cx={166} cy={24} r={16} color="#38BDF8" coreColor="#FFFFFF" className="holiday-burst-delay" />
+              <text
+                x="105"
+                y="54"
+                textAnchor="middle"
+                fill="#FFFFFF"
+                fontSize="26"
+                fontWeight="900"
+                letterSpacing="1"
+                opacity="0.3"
+                fontFamily="Righteous, sans-serif"
+              >
+                {Number(theme.yearLabel) ? `${Number(theme.yearLabel) - 1970}th` : 'TIKI'}
+              </text>
+            </>
           ) : theme.motif === 'imlek' ? (
             <>
               <HangingLantern x={54} height={8} bodyColor="#DC2626" trimColor={primary} />
               <HangingLantern x={118} height={20} bodyColor="#EF4444" trimColor={primary} />
               <HangingLantern x={176} height={10} bodyColor="#DC2626" trimColor={primary} />
+            </>
+          ) : theme.motif === 'batik' || theme.motif === 'kartini' ? (
+            <>
+              {[42, 92, 142].map((cx) => (
+                <g key={cx} opacity="0.65">
+                  <circle cx={cx} cy={26} r={11} fill="none" stroke={primary} strokeWidth="1.2" />
+                  <circle cx={cx} cy={50} r={11} fill="none" stroke={primary} strokeWidth="1.2" />
+                  <circle cx={cx - 11} cy={38} r={11} fill="none" stroke={light} strokeWidth="1" />
+                  <circle cx={cx + 11} cy={38} r={11} fill="none" stroke={light} strokeWidth="1" />
+                  <circle cx={cx} cy={38} r={2.4} fill={primary} />
+                </g>
+              ))}
+            </>
+          ) : theme.motif === 'nyepi' ? (
+            <>
+              <circle cx={38} cy={18} r={2} fill="#F8FAFC" className="holiday-twinkle-slow" />
+              <circle cx={78} cy={12} r={1.6} fill={light} className="holiday-twinkle" />
+              <circle cx={158} cy={16} r={2.2} fill="#F8FAFC" className="holiday-twinkle-fast" />
+              <circle cx={182} cy={34} r={1.5} fill={light} className="holiday-twinkle-slow" />
+              <path d="M90 70 L90 54 L100 46 L94 46 L108 36 L102 36 L112 24 L122 36 L116 36 L130 46 L124 46 L134 54 L134 70 Z" fill="#0F172A" opacity="0.5" stroke={primary} strokeWidth="0.9" />
+            </>
+          ) : theme.motif === 'natal' ? (
+            <>
+              <path d="M92 68 L108 34 L124 68 Z M96 48 L108 24 L120 48 Z" fill="#166534" stroke={light} strokeWidth="0.9" opacity="0.88" />
+              <Sparkle cx={108} cy={18} size={6.5} fill="#FACC15" className="holiday-twinkle" />
+              <Sparkle cx={48} cy={28} size={5} fill="#FFFFFF" className="holiday-drift" />
+              <Sparkle cx={162} cy={24} size={4.5} fill="#FFFFFF" className="holiday-drift" />
+            </>
+          ) : theme.motif === 'darmasamudra' ? (
+            <>
+              <path d="M10 52 Q36 38 62 52 T114 52 T166 52 T205 52" fill="none" stroke={light} strokeWidth="1.8" opacity="0.7" />
+              <path d="M10 62 Q40 50 70 62 T130 62 T190 62" fill="none" stroke={primary} strokeWidth="1.4" opacity="0.55" />
+              <path d="M84 44 L92 32 L126 32 L132 44 Z" fill={light} opacity="0.7" className="holiday-float" />
+            </>
+          ) : theme.motif === 'dokter' || theme.motif === 'bidan' || theme.motif === 'pmi' ? (
+            <>
+              <path d="M12 42 L62 42 L74 42 L84 18 L96 60 L108 30 L118 42 L198 42" fill="none" stroke={light} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" opacity="0.8" />
+              <circle cx={158} cy={22} r={2.8} fill={primary} className="holiday-twinkle" />
+            </>
+          ) : theme.motif === 'valentine' ? (
+            <>
+              <path transform="translate(64,20) scale(0.7)" d="M0 12 C0 -4 -22 -4 -22 12 C-22 26 0 38 0 42 C0 38 22 26 22 12 C22 -4 0 -4 0 12 Z" fill="#FB7185" opacity="0.78" className="holiday-float" />
+              <path transform="translate(148,14) scale(0.5)" d="M0 12 C0 -4 -22 -4 -22 12 C-22 26 0 38 0 42 C0 38 22 26 22 12 C22 -4 0 -4 0 12 Z" fill={light} opacity="0.7" className="holiday-float" />
+            </>
+          ) : theme.motif === 'pasarmodal' ? (
+            <>
+              <polyline points="20,60 54,48 84,54 118,32 150,38 188,16" fill="none" stroke="#34D399" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+              <circle cx={188} cy={16} r={3.5} fill="#FACC15" className="holiday-twinkle" />
+            </>
+          ) : theme.motif === 'guru' || theme.motif === 'buku' ? (
+            <>
+              <rect x={64} y={48} width={82} height={11} rx={2.5} fill={primary} opacity="0.8" />
+              <rect x={76} y={35} width={72} height={11} rx={2.5} fill={light} opacity="0.85" />
+              <rect x={70} y={22} width={76} height={11} rx={2.5} fill={secondary} opacity="0.8" />
             </>
           ) : (
             <>
@@ -178,6 +254,7 @@ function RouteScenicAccent({ theme, route }: { theme: HolidayTheme; route: Holid
     case 'daily':
     case 'utang':
     case 'corporate':
+    case 'cod':
     case 'sub_agen':
     case 'khusus':
     case 'monthly':
@@ -207,15 +284,59 @@ function RouteScenicAccent({ theme, route }: { theme: HolidayTheme; route: Holid
 export function HolidayBannerStrip({
   theme,
   route = 'dashboard',
+  weatherOverlay = 'transparent',
 }: {
   theme: HolidayTheme | null;
   route?: HolidayRouteKey;
+  weatherOverlay?: string;
 }) {
   const [riddleOpen, setRiddleOpen] = useState(false);
   const [answerShown, setAnswerShown] = useState(false);
+  const [quoteIdx, setQuoteIdx] = useState(0);
+  const [quoteExiting, setQuoteExiting] = useState(false);
+
+  const quotePool = useMemo(() => {
+    if (!theme) return [];
+    return buildRouteQuotePool(theme, route);
+  }, [theme, route]);
+
+  const themeKey = theme ? `${theme.motif}:${theme.title}:${route}` : '';
+
+  useEffect(() => {
+    setQuoteIdx(0);
+    setQuoteExiting(false);
+    if (quotePool.length <= 1) return;
+
+    let swapTimer: number | undefined;
+    const interval = window.setInterval(() => {
+      setQuoteExiting(true);
+      swapTimer = window.setTimeout(() => {
+        setQuoteIdx((prev) => (prev + 1) % quotePool.length);
+        setQuoteExiting(false);
+      }, 280);
+    }, 10_000);
+
+    return () => {
+      window.clearInterval(interval);
+      if (swapTimer !== undefined) {
+        window.clearTimeout(swapTimer);
+      }
+    };
+  }, [themeKey, quotePool.length]);
+
+  const QUOTE_ENTER_CLASSES = [
+    'tiki-quote-in-glide',
+    'tiki-quote-in-flip',
+    'tiki-quote-in-rise',
+    'tiki-quote-in-unveil',
+  ];
+  const quoteAnimClass = quoteExiting
+    ? 'tiki-quote-out'
+    : QUOTE_ENTER_CLASSES[quoteIdx % QUOTE_ENTER_CLASSES.length];
 
   if (!theme) return null;
   const copy = theme.routeCopy[route] || theme.routeCopy.dashboard;
+  const activeSubtitle = quotePool[quoteIdx] || copy.subtitle;
   const riddle = theme.riddle;
   const isHoliday = theme.isHoliday !== false;
   const titleFontClass = getHolidayTitleFontClass(theme);
@@ -229,6 +350,15 @@ export function HolidayBannerStrip({
       role="status"
       aria-label={copy.title}
     >
+      {/* Subtle live weather tint harmonized with the holiday banner */}
+      {weatherOverlay && weatherOverlay !== 'transparent' && (
+        <div
+          className="pointer-events-none absolute inset-0"
+          style={{ background: weatherOverlay }}
+          aria-hidden="true"
+        />
+      )}
+
       {/* Commercial glossy light sheen — more prominent during major holidays */}
       <div
         className={`tiki-ad-sheen pointer-events-none absolute inset-y-0 left-0 w-1/3 ${
@@ -313,9 +443,14 @@ export function HolidayBannerStrip({
               </button>
             )}
           </div>
-          <p className={`text-[11px] sm:text-xs leading-snug max-w-2xl ${theme.subtitleClass}`}>
-            {copy.subtitle}
-          </p>
+          <div className="min-h-[1.25rem] overflow-hidden">
+            <p
+              key={`${themeKey}:${quoteIdx}`}
+              className={`text-[11px] sm:text-xs leading-snug max-w-2xl ${quoteAnimClass} ${theme.subtitleClass}`}
+            >
+              {activeSubtitle}
+            </p>
+          </div>
         </div>
 
         {/* Right visual block: scenic ornament + right-placed 3D Mas TIKI */}
@@ -386,7 +521,9 @@ export function HolidaySidebarBackdrop({ theme }: { theme: HolidayTheme | null }
     theme.motif === 'lebaran' ||
     theme.motif === 'ramadhan' ||
     theme.motif === 'iduladha' ||
-    theme.motif === 'islami';
+    theme.motif === 'islami' ||
+    theme.motif === 'maulid' ||
+    theme.motif === 'isramikraj';
 
   return (
     <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
@@ -460,88 +597,17 @@ export function HolidaySidebarBadge({ theme }: { theme: HolidayTheme | null }) {
 
 export function HolidayLoginHeroOverlay({ theme }: { theme: HolidayTheme | null }) {
   if (!theme) return null;
-  const { primary, secondary, tertiary, light } = theme.palette;
   const isHoliday = theme.isHoliday !== false;
-  const isIslamic =
-    theme.motif === 'lebaran' ||
-    theme.motif === 'ramadhan' ||
-    theme.motif === 'iduladha' ||
-    theme.motif === 'islami';
 
   return (
     <div className="pointer-events-none absolute inset-0 z-[5] overflow-hidden" aria-hidden="true">
-      {/* Subtle diagonal commercial light sheen across hero */}
+      {/* Subtle diagonal commercial light sheen across the 15-second animated backdrop */}
       <div
-        className={`tiki-ad-sheen absolute inset-y-0 left-0 w-1/3 ${isHoliday ? 'opacity-22' : 'opacity-10'}`}
+        className={`tiki-ad-sheen absolute inset-y-0 left-0 w-1/3 ${isHoliday ? 'opacity-18' : 'opacity-10'}`}
         style={{
-          background: 'linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.55) 50%, transparent 100%)',
+          background: 'linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.45) 50%, transparent 100%)',
         }}
       />
-      <div
-        className={`absolute top-12 right-8 font-black tracking-tighter select-none leading-none opacity-[0.14] ${getHolidayTitleFontClass(theme)}`}
-        style={{
-          fontSize: 'clamp(4.2rem, 10vw, 8.8rem)',
-          color: primary,
-        }}
-      >
-        {theme.yearLabel}
-      </div>
-      {/* Soaring 3D Mas TIKI airplane across upper hero sky */}
-      <div className="tiki-ad-fly absolute top-16 left-0 opacity-85">
-        <img
-          src="/assets/mascot/mas_tiki_20.png"
-          alt=""
-          referrerPolicy="no-referrer"
-          className="h-14 w-auto object-contain drop-shadow-lg"
-        />
-      </div>
-
-      <svg viewBox="0 0 800 600" preserveAspectRatio="xMidYMin slice" className="w-full h-full">
-        {isIslamic ? (
-          <>
-            <HangingLantern x={540} height={36} bodyColor={primary} trimColor={light} />
-            <HangingLantern x={625} height={68} bodyColor={secondary} trimColor={primary} />
-            <HangingLantern x={715} height={26} bodyColor={primary} trimColor={light} />
-            <path d="M460 110 A48 48 0 1 0 480 198 A36 36 0 1 1 460 110 Z" fill={primary} opacity="0.85" className="holiday-float" />
-          </>
-        ) : theme.motif === 'imlek' ? (
-          <>
-            <HangingLantern x={560} height={30} bodyColor="#DC2626" trimColor={primary} />
-            <HangingLantern x={660} height={58} bodyColor="#EF4444" trimColor={primary} />
-            <HangingLantern x={745} height={28} bodyColor="#DC2626" trimColor={primary} />
-          </>
-        ) : theme.motif === 'hutri' ? (
-          <>
-            <path d="M260 22 Q530 110 810 18" fill="none" stroke="#FFFFFF" strokeWidth="2.5" opacity="0.8" />
-            {[310, 385, 460, 535, 610, 685].map((x, idx) => (
-              <polygon
-                key={x}
-                points={`${x},${48 + (idx % 2) * 8} ${x + 48},${54 + (idx % 2) * 6} ${x + 22},${104 + (idx % 2) * 6}`}
-                fill={idx % 2 === 0 ? '#FFFFFF' : '#DC2626'}
-                stroke="#FFFFFF"
-                strokeWidth="1.5"
-                opacity="0.85"
-              />
-            ))}
-          </>
-        ) : isHoliday ? (
-          <>
-            <FireworkBurst cx={580} cy={120} r={54} color={primary} coreColor={light} />
-            <FireworkBurst cx={710} cy={205} r={42} color={secondary} coreColor={light} className="holiday-burst-delay" />
-            <FireworkBurst cx={440} cy={170} r={32} color={tertiary} coreColor={light} className="holiday-burst-delay" />
-          </>
-        ) : (
-          <path d="M120 280 Q440 40 760 210" fill="none" stroke={primary} strokeWidth="2" strokeDasharray="8 8" opacity="0.4" />
-        )}
-
-        {isHoliday && (
-          <>
-            <Sparkle cx={490} cy={70} size={9} fill={light} className="holiday-twinkle" />
-            <Sparkle cx={640} cy={60} size={11} fill={primary} className="holiday-twinkle-fast" />
-            <Sparkle cx={370} cy={130} size={8} fill={secondary} className="holiday-twinkle-slow" />
-          </>
-        )}
-      </svg>
     </div>
   );
 }
@@ -573,10 +639,12 @@ export function HolidayLoginBadge({
         <p className={`text-[10px] font-extrabold uppercase tracking-wider ${theme.titleClass}`}>
           {theme.badgeText}
         </p>
-        <p className={`text-xs sm:text-[13.5px] font-extrabold text-white truncate ${titleFontClass}`}>
-          {headline}
+        <p className={`text-xs sm:text-[13.5px] font-extrabold text-white ${titleFontClass}`}>
+          <MarqueeText>{headline}</MarqueeText>
         </p>
-        <p className={`text-[10.5px] leading-snug line-clamp-1 ${theme.subtitleClass}`}>{sub}</p>
+        <p className={`text-[10.5px] leading-snug ${theme.subtitleClass}`}>
+          <MarqueeText>{sub}</MarqueeText>
+        </p>
       </div>
       <div className="relative z-10 shrink-0">
         <TikiMascotSvg route="dashboard" theme={theme} slot="login" size="md" className="tiki-mascot-bob" />

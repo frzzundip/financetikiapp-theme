@@ -18,10 +18,10 @@ import {
   Database,
   Clock,
   Loader2,
-  HandCoins,
-  ArrowRight,
 } from 'lucide-react';
+import { KpiCard, PiutangKpiCard } from './KpiCard';
 import { UserAvatarChip } from './UserAvatarChip';
+import { MarqueeText } from './MarqueeText';
 import {
   DEFAULT_BRANCH,
   MONTH_NAMES_ID,
@@ -47,6 +47,7 @@ import {
 } from '../lib/tikikuBreakdown';
 import { downloadSummaryReportAsJpg } from '../lib/summaryReportJpg';
 import { ExpenseDonutChart } from './ExpenseDonutChart';
+import { CategoryDetailModal } from './CategoryDetailModal';
 import { RupiahCell } from './RupiahCell';
 
 interface DashboardViewProps {
@@ -83,6 +84,7 @@ export function DashboardView({
   onOpenUtang,
 }: DashboardViewProps) {
   const [exportingJpg, setExportingJpg] = useState(false);
+  const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
 
   const totals = useMemo(() => {
     const fin = computeFinancialTotals(transactions, { includePaidCorporate: true });
@@ -105,6 +107,12 @@ export function DashboardView({
       pengeluaranOperasional: fin.pengeluaranOperasional,
       pinjamanMasuk: fin.pinjamanMasuk,
       pembayaranUtang: fin.pembayaranUtang,
+      totalKasMasuk: fin.totalKasMasuk,
+      tunaiIn: fin.tunaiIn,
+      tunaiOut: fin.tunaiOut,
+      nonTunaiTransfer: fin.nonTunaiTransfer,
+      nonTunaiQris: fin.nonTunaiQris,
+      nonTunaiOut: fin.nonTunaiOut,
       bersih: fin.saldoKas,
       saldoTunai: fin.saldoTunai,
       saldoNonTunai: fin.saldoNonTunai,
@@ -113,6 +121,8 @@ export function DashboardView({
       corporateTotal: fin.corporateTotal,
       corporatePaid: fin.corporatePaid,
       corporateUnpaid: fin.corporateUnpaid,
+      codPaid: fin.codPaid,
+      codUnpaid: fin.codUnpaid,
       count: transactions.length,
       activeDaysCount: activeDays.size,
       latestTx,
@@ -251,11 +261,19 @@ export function DashboardView({
         saldoBersih: totals.bersih,
         saldoTunai: totals.saldoTunai,
         saldoNonTunai: totals.saldoNonTunai,
+        totalKasMasuk: totals.totalKasMasuk,
+        tunaiIn: totals.tunaiIn,
+        tunaiOut: totals.tunaiOut,
+        nonTunaiTransfer: totals.nonTunaiTransfer,
+        nonTunaiQris: totals.nonTunaiQris,
+        nonTunaiOut: totals.nonTunaiOut,
         tikikuTransfer: totals.tikikuTransfer,
         tikikuQris: totals.tikikuQris,
         corporateTotal: totals.corporateTotal,
         corporatePaid: totals.corporatePaid,
         corporateUnpaid: totals.corporateUnpaid,
+        codPaid: totals.codPaid,
+        codUnpaid: totals.codUnpaid,
         pinjamanMasuk: totals.pinjamanMasuk,
         pembayaranUtang: totals.pembayaranUtang,
         saldoUtang: debtSummary.totalUnpaid,
@@ -328,9 +346,14 @@ export function DashboardView({
               )}
             </span>
           </div>
-          <h2 className="text-xl font-bold text-slate-900">
-            Dasbor Keuangan — Tahun {selectedYear}
-          </h2>
+          <div className="space-y-0.5">
+            <h2 className="text-xl font-bold text-slate-900 leading-tight">
+              Dasbor Keuangan
+            </h2>
+            <p className="text-xs font-semibold text-[#0040C0]">
+              Tahun {selectedYear}
+            </p>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0 no-print">
@@ -370,7 +393,7 @@ export function DashboardView({
                 Belum Ada Data Laporan Keuangan Harian di Tahun {selectedYear}
               </h3>
               <p className="text-xs text-slate-600 mt-0.5">
-                Silakan isi data pada menu Laporan Keuangan Harian agar dasbor, rekapitulasi bulanan, dan rekapitulasi tahunan terhitung otomatis.
+                Silakan isi data pada menu Laporan Keuangan Harian agar dasbor, rekapitulasi bulanan, dan rekapitulasi tahunan terhitung.
               </p>
             </div>
           </div>
@@ -387,88 +410,61 @@ export function DashboardView({
 
       {/* 6 KPI Summary Cards (Corporate & Saldo Utang separated cleanly from operational income) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
-        <div className="bg-white border border-slate-200 rounded-xl px-4 py-3.5">
-          <p className="text-[11px] font-medium text-slate-500">Pemasukan Usaha</p>
-          <p className="text-base font-bold font-mono tabular-nums text-[#0040C0] mt-1">
-            {formatRupiah(totals.pemasukan)}
-          </p>
-          <p className="text-[11px] text-slate-400 mt-0.5 tabular-nums truncate">
-            {totals.pinjamanMasuk > 0
-              ? `+ Pinjaman: ${formatRupiah(totals.pinjamanMasuk)}`
-              : totals.corporatePaid > 0
-                ? `Corp Lunas: ${formatRupiah(totals.corporatePaid)}`
-                : `${totals.activeDaysCount} hari · ${totals.count} baris`}
-          </p>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-xl px-4 py-3.5">
-          <p className="text-[11px] font-medium text-slate-500">Total Pengeluaran</p>
-          <p className="text-base font-bold font-mono tabular-nums text-[#DC2626] mt-1">
-            {formatRupiah(totals.pengeluaran)}
-          </p>
-          <p className="text-[11px] text-slate-400 mt-0.5 tabular-nums truncate">
-            {totals.pembayaranUtang > 0
-              ? `Bayar utang: ${formatRupiah(totals.pembayaranUtang)}`
-              : `Saldo Kas: ${formatRupiah(totals.bersih)}`}
-          </p>
-        </div>
-        <div className="bg-white border border-emerald-200/80 rounded-xl px-4 py-3.5">
-          <p className="text-[11px] font-medium text-emerald-800">Saldo Tunai</p>
-          <p
-            className={`text-base font-bold font-mono tabular-nums mt-1 ${
-              totals.saldoTunai >= 0 ? 'text-emerald-700' : 'text-[#DC2626]'
-            }`}
-          >
-            {formatRupiah(totals.saldoTunai)}
-          </p>
-          <p className="text-[11px] text-slate-500 mt-0.5 truncate">
-            Akumulasi kas fisik
-          </p>
-        </div>
-        <div className="bg-white border border-indigo-200/80 rounded-xl px-4 py-3.5">
-          <p className="text-[11px] font-medium text-indigo-800">Saldo Non-Tunai</p>
-          <p className="text-base font-bold font-mono tabular-nums text-indigo-900 mt-1">
-            {formatRupiah(totals.saldoNonTunai)}
-          </p>
-          <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums truncate">
-            {totals.corporatePaid > 0
-              ? `Tf + QRIS + Corp Lunas`
-              : `Tf: ${formatRupiah(totals.tikikuTransfer)} · QRIS: ${formatRupiah(totals.tikikuQris)}`}
-          </p>
-        </div>
-        <div className="bg-amber-50/60 border border-amber-200 rounded-xl px-4 py-3.5">
-          <p className="text-[11px] font-semibold text-amber-800">Tagihan Corporate</p>
-          <p className="text-base font-bold font-mono tabular-nums text-amber-700 mt-1">
-            {formatRupiah(totals.corporateUnpaid)}
-          </p>
-          <p className="text-[11px] text-amber-800/80 mt-0.5 tabular-nums truncate">
-            {totals.corporatePaid > 0
-              ? `Piutang · Lunas: ${formatRupiah(totals.corporatePaid)}`
-              : 'Piutang belum dibayar'}
-          </p>
-        </div>
-        <button
-          type="button"
+        <KpiCard
+          tone="blue"
+          label="Pemasukan Usaha"
+          value={formatRupiah(totals.pemasukan)}
+          sub={
+            totals.pinjamanMasuk > 0
+              ? `+ Pinj. ${formatRupiah(totals.pinjamanMasuk)} · Total ${formatRupiah(totals.totalKasMasuk)}`
+              : `${totals.activeDaysCount} hari`
+          }
+        />
+        <KpiCard
+          tone="red"
+          label="Total Pengeluaran"
+          value={formatRupiah(totals.pengeluaran)}
+          sub={
+            totals.pembayaranUtang > 0
+              ? `Utang ${formatRupiah(totals.pembayaranUtang)} · Kas ${formatRupiah(totals.bersih)}`
+              : `Saldo Kas: ${formatRupiah(totals.bersih)}`
+          }
+        />
+        <KpiCard
+          tone={totals.saldoTunai >= 0 ? 'emerald' : 'red'}
+          label="Saldo Tunai"
+          value={formatRupiah(totals.saldoTunai)}
+          sub={`Masuk ${formatRupiah(totals.tunaiIn)} − Keluar ${formatRupiah(totals.tunaiOut)}`}
+        />
+        <KpiCard
+          tone="indigo"
+          label="Saldo Non-Tunai"
+          value={formatRupiah(totals.saldoNonTunai)}
+          sub={
+            totals.nonTunaiOut > 0
+              ? `Tf ${formatRupiah(totals.nonTunaiTransfer)} · QRIS ${formatRupiah(totals.nonTunaiQris)} − ${formatRupiah(totals.nonTunaiOut)}`
+              : `Tf: ${formatRupiah(totals.nonTunaiTransfer)} · QRIS: ${formatRupiah(totals.nonTunaiQris)}`
+          }
+        />
+        <PiutangKpiCard
+          corporateUnpaid={totals.corporateUnpaid}
+          codUnpaid={totals.codUnpaid}
+          corporatePaid={totals.corporatePaid}
+          codPaid={totals.codPaid}
+        />
+        <KpiCard
+          tone={debtSummary.totalUnpaid > 0 ? 'rose' : 'slate'}
+          label="Saldo Utang"
+          value={formatRupiah(debtSummary.totalUnpaid)}
           onClick={() => onOpenUtang?.()}
-          className="text-left bg-rose-50/60 border border-rose-200 hover:border-rose-400 hover:bg-rose-50 rounded-xl px-4 py-3.5 transition-colors cursor-pointer"
-        >
-          <p className="text-[11px] font-semibold text-rose-800 flex items-center justify-between gap-1">
-            <span className="inline-flex items-center gap-1">
-              <HandCoins className="w-3.5 h-3.5" />
-              Saldo Utang
-            </span>
-            <ArrowRight className="w-3 h-3 text-rose-500" />
-          </p>
-          <p className="text-base font-bold font-mono tabular-nums text-[#BE123C] mt-1">
-            {formatRupiah(debtSummary.totalUnpaid)}
-          </p>
-          <p className="text-[11px] text-rose-800/80 mt-0.5 tabular-nums truncate">
-            {debtSummary.unpaidCount > 0
+          sub={
+            debtSummary.unpaidCount > 0
               ? canAccessKhusus && debtSummary.khususUnpaid > 0
                 ? `Harian: ${formatRupiahCompact(debtSummary.dailyUnpaid)} · Khusus: ${formatRupiahCompact(debtSummary.khususUnpaid)}`
                 : `${debtSummary.unpaidCount} belum lunas${debtSummary.partialCount > 0 ? ` (${debtSummary.partialCount} dicicil)` : ''}`
-              : 'Tidak ada utang aktif'}
-          </p>
-        </button>
+              : 'Tidak ada utang aktif'
+          }
+        />
       </div>
 
       {/* Main Charts Row */}
@@ -480,7 +476,7 @@ export function DashboardView({
               Grafik Pemasukan & Pengeluaran {selectedYear}
             </h3>
             <p className="text-[11px] text-slate-500 mt-0.5">
-              Perbandingan pemasukan usaha &amp; pengeluaran bulanan (tanpa pinjaman &amp; piutang belum lunas)
+              Perbandingan pemasukan usaha &amp; pengeluaran bulanan
             </p>
           </div>
 
@@ -532,6 +528,7 @@ export function DashboardView({
             subtitle="Proporsi pengeluaran sesuai input Laporan Keuangan Harian"
             data={expenseSlices}
             emptyMessage={`Belum ada pengeluaran tercatat di tahun ${selectedYear}.`}
+            onSliceClick={(name) => setSelectedCategory(name)}
           />
         </div>
       </div>
@@ -622,7 +619,7 @@ export function DashboardView({
                     Kategori
                   </th>
                   <th className="text-right px-2.5 py-2 w-[32%]">
-                    Nominal (Rp)
+                    Nominal
                   </th>
                 </tr>
               </thead>
@@ -649,7 +646,9 @@ export function DashboardView({
                       }`}
                     >
                       <td className="px-3 py-2 border-r border-slate-100">
-                        <p className="font-semibold text-slate-900 truncate">{tx.description}</p>
+                        <p className="font-semibold text-slate-900">
+                          <MarqueeText>{tx.description}</MarqueeText>
+                        </p>
                         <div className="flex items-center gap-1.5 text-[10px] text-slate-500 min-w-0">
                           <span className="shrink-0">{formatDateID(tx.date)} ·</span>
                           <UserAvatarChip
@@ -661,7 +660,7 @@ export function DashboardView({
                         </div>
                       </td>
                       <td
-                        className={`px-2.5 py-2 border-r border-slate-100 truncate ${
+                        className={`px-2.5 py-2 border-r border-slate-100 ${
                           isCorp
                             ? isCorpPaid
                               ? 'text-emerald-800 font-medium'
@@ -673,14 +672,9 @@ export function DashboardView({
                                 : 'text-slate-600'
                         }`}
                       >
-                        {normalizeDisplayCategory(tx.category)}
-                        {isCorp
-                          ? isCorpPaid
-                            ? ' (Lunas)'
-                            : ' (Tempo)'
-                          : isDebtBorrow
-                            ? ' (Bukan Omzet)'
-                            : ''}
+                        <MarqueeText>
+                          {normalizeDisplayCategory(tx.category)}
+                        </MarqueeText>
                       </td>
                       <td
                         className={`px-2.5 py-2 font-semibold text-[11px] ${
@@ -727,23 +721,20 @@ export function DashboardView({
           <table className="w-full min-w-[700px] lg:min-w-0 lg:table-fixed text-xs border-collapse">
             <thead>
               <tr className="bg-[#002B7F] text-white font-semibold">
-                <th className="text-left px-3 py-2.5 w-[20%] border-r border-white/15">
+                <th className="text-left px-3 py-2.5 w-[22%] border-r border-white/15">
                   Bulan
                 </th>
-                <th className="text-right px-2.5 py-2.5 w-[17%] border-r border-white/15">
-                  Pemasukan (Rp)
-                </th>
-                <th className="text-right px-2.5 py-2.5 w-[17%] border-r border-white/15">
-                  Pengeluaran (Rp)
-                </th>
-                <th className="text-right px-2.5 py-2.5 w-[17%] border-r border-white/15">
-                  Saldo Bersih (Rp)
+                <th className="text-right px-2.5 py-2.5 w-[19%] border-r border-white/15">
+                  Pemasukan
                 </th>
                 <th className="text-right px-2.5 py-2.5 w-[19%] border-r border-white/15">
-                  Kumulatif (Rp)
+                  Pengeluaran
                 </th>
-                <th className="text-center px-2 py-2.5 w-[10%]">
-                  Baris
+                <th className="text-right px-2.5 py-2.5 w-[19%] border-r border-white/15">
+                  Saldo Bersih
+                </th>
+                <th className="text-right px-2.5 py-2.5 w-[21%]">
+                  Kumulatif
                 </th>
               </tr>
             </thead>
@@ -754,8 +745,8 @@ export function DashboardView({
                   onClick={() => onOpenMonth(row.monthIndex)}
                   className="hover:bg-blue-50/40 cursor-pointer transition-colors"
                 >
-                  <td className="px-3 py-2 font-semibold text-slate-900 border-r border-slate-100 truncate">
-                    {row.monthName} {selectedYear}
+                  <td className="px-3 py-2 font-semibold text-slate-900 border-r border-slate-100">
+                    <MarqueeText>{row.monthName} {selectedYear}</MarqueeText>
                   </td>
                   <td className="px-2.5 py-2 border-r border-slate-100 text-[11px] font-semibold text-[#0040C0]">
                     <RupiahCell value={row.pemasukan} showZeroDash />
@@ -779,11 +770,8 @@ export function DashboardView({
                   >
                     <RupiahCell value={row.bersih} showZeroDash />
                   </td>
-                  <td className="px-2.5 py-2 border-r border-slate-100 text-[11px] text-slate-700 font-medium">
+                  <td className="px-2.5 py-2 text-[11px] text-slate-700 font-medium">
                     <RupiahCell value={row.kumulatif} showZeroDash />
-                  </td>
-                  <td className="px-2 py-2 text-center font-mono tabular-nums text-slate-600">
-                    {row.count > 0 ? row.count : '—'}
                   </td>
                 </tr>
               ))}
@@ -796,8 +784,13 @@ export function DashboardView({
                 <td className="px-2.5 py-2.5 border-r border-slate-200 text-[#0040C0]">
                   <RupiahCell value={totals.pemasukan} />
                   {totals.pinjamanMasuk > 0 && (
-                    <div className="text-[10px] font-medium text-[#BE123C] text-right mt-0.5 tabular-nums">
-                      + Pinjaman {formatRupiahCompact(totals.pinjamanMasuk)}
+                    <div className="space-y-0.5 mt-0.5 text-[10px] text-right tabular-nums">
+                      <div className="font-medium text-[#BE123C]">
+                        + Pinj. {formatRupiahCompact(totals.pinjamanMasuk)}
+                      </div>
+                      <div className="font-bold text-slate-800">
+                        Total {formatRupiahCompact(totals.totalKasMasuk)}
+                      </div>
                     </div>
                   )}
                 </td>
@@ -811,11 +804,8 @@ export function DashboardView({
                 >
                   <RupiahCell value={totals.bersih} />
                 </td>
-                <td className="px-2.5 py-2.5 border-r border-slate-200 text-slate-900">
+                <td className="px-2.5 py-2.5 text-slate-900">
                   <RupiahCell value={totals.bersih} />
-                </td>
-                <td className="px-2 py-2.5 text-center font-mono tabular-nums text-slate-700">
-                  {totals.count}
                 </td>
               </tr>
             </tfoot>
@@ -823,6 +813,17 @@ export function DashboardView({
         </div>
       </div>
 
+      {selectedCategory && (
+        <CategoryDetailModal
+          categoryName={selectedCategory}
+          periodLabel={`Tahun ${selectedYear}`}
+          transactions={transactions.filter(
+            (tx) => normalizeDisplayCategory(tx.category) === selectedCategory
+          )}
+          onClose={() => setSelectedCategory(null)}
+          routeKey="dashboard"
+        />
+      )}
     </div>
   );
 }

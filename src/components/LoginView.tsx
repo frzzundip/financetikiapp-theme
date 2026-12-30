@@ -15,10 +15,18 @@ import {
   LogIn,
   UserPlus,
   Loader2,
+  Mail,
+  KeyRound,
+  ArrowLeft,
 } from 'lucide-react';
 import { TikiLogo } from './TikiLogo';
 import { HolidayLoginBadge, HolidayLoginHeroOverlay } from './HolidayDecorations';
+import { LoginAnimatedBackdrop } from './LoginAnimatedBackdrop';
 import { TikiMascotSvg } from './TikiMascotSvg';
+import { MarqueeText } from './MarqueeText';
+import { WeatherAmbientOverlay } from './WeatherAmbientOverlay';
+import { LiveClockWeatherWidget } from './LiveClockWeatherWidget';
+import { useLiveWeatherClock } from '../hooks/useLiveWeatherClock';
 import { getActiveHolidayTheme } from '../lib/holidayTheme';
 import { getHolidayTitleFontClass, getThemeOrnaments } from '../lib/mascotAssets';
 import { useAuth } from '../context/AuthContext';
@@ -32,6 +40,9 @@ export function LoginView() {
     verifyGoogleForRegister,
     checkRegistrationStatus,
     registerWithGoogle,
+    requestPasswordResetOtp,
+    confirmPasswordResetOtp,
+    resetPasswordWithGoogle,
     authLoading,
     authError,
     sessionExpiredNotice,
@@ -40,6 +51,15 @@ export function LoginView() {
   } = useAuth();
 
   const [tab, setTab] = useState<AuthTab>('login');
+  const [forgotOpen, setForgotOpen] = useState(false);
+  const [forgotMode, setForgotMode] = useState<'google' | 'otp'>('google');
+  const [forgotIdentifier, setForgotIdentifier] = useState('');
+  const [forgotCode, setForgotCode] = useState('');
+  const [forgotNewPw, setForgotNewPw] = useState('');
+  const [forgotConfirmPw, setForgotConfirmPw] = useState('');
+  const [forgotOtpSent, setForgotOtpSent] = useState(false);
+  const [forgotBusy, setForgotBusy] = useState(false);
+  const [forgotFeedback, setForgotFeedback] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
 
   // Login form state
   const [loginUsername, setLoginUsername] = useState('');
@@ -69,6 +89,76 @@ export function LoginView() {
     clearAuthError();
     clearExpiredNotice();
     await loginWithCredentials(loginUsername, loginPassword);
+  };
+
+  const handleRequestForgotOtp = async () => {
+    setForgotFeedback(null);
+    if (!forgotIdentifier.trim()) {
+      setForgotFeedback({ tone: 'error', text: 'Masukkan username atau alamat Gmail terdaftar terlebih dahulu.' });
+      return;
+    }
+    setForgotBusy(true);
+    const res = await requestPasswordResetOtp(forgotIdentifier.trim());
+    setForgotBusy(false);
+    if (!res.ok) {
+      setForgotFeedback({ tone: 'error', text: res.error || 'Gagal mengirim kode verifikasi ke Gmail.' });
+      return;
+    }
+    setForgotOtpSent(true);
+    setForgotFeedback({
+      tone: 'success',
+      text: res.message || 'Kode verifikasi 6 digit telah dikirim ke Gmail Anda jika terdaftar.',
+    });
+  };
+
+  const handleConfirmForgotOtp = async (e: FormEvent) => {
+    e.preventDefault();
+    setForgotFeedback(null);
+    if (forgotNewPw.length < 6) {
+      setForgotFeedback({ tone: 'error', text: 'Password baru minimal 6 karakter.' });
+      return;
+    }
+    if (forgotNewPw !== forgotConfirmPw) {
+      setForgotFeedback({ tone: 'error', text: 'Konfirmasi password baru tidak cocok.' });
+      return;
+    }
+    setForgotBusy(true);
+    const res = await confirmPasswordResetOtp(forgotIdentifier.trim(), forgotCode.trim(), forgotNewPw);
+    setForgotBusy(false);
+    if (!res.ok) {
+      setForgotFeedback({ tone: 'error', text: res.error || 'Gagal mereset password.' });
+      return;
+    }
+    if (res.username) setLoginUsername(res.username);
+    setForgotFeedback({ tone: 'success', text: res.message || 'Password berhasil direset. Silakan masuk.' });
+    setForgotCode('');
+    setForgotNewPw('');
+    setForgotConfirmPw('');
+    setForgotOtpSent(false);
+  };
+
+  const handleGoogleForgotReset = async (e: FormEvent) => {
+    e.preventDefault();
+    setForgotFeedback(null);
+    if (forgotNewPw.length < 6) {
+      setForgotFeedback({ tone: 'error', text: 'Password baru minimal 6 karakter.' });
+      return;
+    }
+    if (forgotNewPw !== forgotConfirmPw) {
+      setForgotFeedback({ tone: 'error', text: 'Konfirmasi password baru tidak cocok.' });
+      return;
+    }
+    setForgotBusy(true);
+    const res = await resetPasswordWithGoogle(forgotNewPw);
+    setForgotBusy(false);
+    if (!res.ok) {
+      setForgotFeedback({ tone: 'error', text: res.error || 'Gagal mereset password dengan akun Google.' });
+      return;
+    }
+    if (res.username) setLoginUsername(res.username);
+    setForgotFeedback({ tone: 'success', text: res.message || 'Password berhasil direset. Silakan masuk.' });
+    setForgotNewPw('');
+    setForgotConfirmPw('');
   };
 
   const handleVerifyGoogle = async () => {
@@ -182,22 +272,25 @@ export function LoginView() {
   };
 
   const holidayTheme = useMemo(() => getActiveHolidayTheme(), []);
+  const liveWeather = useLiveWeatherClock();
   const titleFontClass = getHolidayTitleFontClass(holidayTheme);
   const ornaments = getThemeOrnaments(holidayTheme);
   const isHoliday = holidayTheme.isHoliday !== false;
 
   return (
     <div className="min-h-screen w-full grid grid-cols-1 lg:grid-cols-12 relative overflow-x-clip">
-      {/* Left Brand Hero Panel */}
-      <div className="relative hidden lg:flex lg:col-span-7 flex-col justify-between overflow-hidden bg-[#002B7F]">
-        <img
-          src="/src/assets/images/tiki_logistics_hero_1798356013728.jpg"
-          alt="Pusat Distribusi dan Armada Pengiriman Barang TIKI"
-          referrerPolicy="no-referrer"
-          className="absolute inset-0 w-full h-full object-cover object-center"
-        />
-        <div
-          className={`absolute inset-0 ${isHoliday ? 'tiki-gradient-flow' : ''} ${holidayTheme.loginHeroOverlayClass}`}
+      {/* Persistent top-right live clock, date & location weather */}
+      <div className="fixed top-3 right-3 sm:top-4 sm:right-4 z-40">
+        <LiveClockWeatherWidget state={liveWeather} variant="login" />
+      </div>
+
+      {/* Left Brand Hero Panel with 15-second looping themed backdrop */}
+      <div className="relative hidden lg:flex lg:col-span-7 flex-col justify-between overflow-hidden bg-[#001B54]">
+        <LoginAnimatedBackdrop theme={holidayTheme} />
+        <WeatherAmbientOverlay
+          atmosphere={liveWeather.descriptor.atmosphere}
+          hasWeather={Boolean(liveWeather.weather)}
+          subtle
         />
         <HolidayLoginHeroOverlay theme={holidayTheme} />
 
@@ -246,7 +339,7 @@ export function LoginView() {
             </div>
 
             <p className="text-sm xl:text-base text-white/90 leading-relaxed mb-8 max-w-xl">
-              Catat pemasukan dan pengeluaran harian Cabang Utama Kota Palu secara langsung, lalu pantau rekap Sub Agen, Corporate, Utang, bulanan, dan tahunan secara otomatis.
+              Catat pemasukan dan pengeluaran harian Agen Utama Kota Palu secara langsung, lalu pantau rekap Sub Agen, Corporate, Utang, bulanan, dan tahunan.
             </p>
 
             <div className="grid grid-cols-3 gap-6 border-t border-white/20 pt-6">
@@ -262,10 +355,10 @@ export function LoginView() {
               <div>
                 <div className="flex items-center gap-2 text-white font-semibold text-sm mb-1">
                   <BarChart3 className="w-4 h-4 text-amber-300" />
-                  <span>Rekap Otomatis</span>
+                  <span>Rekap Terpadu</span>
                 </div>
                 <p className="text-xs text-white/80 leading-relaxed">
-                  Rekap Sub Agen, Utang, bulanan, tahunan, dan diagram bulat otomatis.
+                  Rekap Sub Agen, Utang, bulanan, tahunan, dan diagram bulat terpadu.
                 </p>
               </div>
               <div>
@@ -280,32 +373,14 @@ export function LoginView() {
             </div>
           </div>
 
-          {/* Commercial animated bottom delivery track + official TIKI ornament badges */}
-          <div className="space-y-3">
-            <div className="relative h-12 rounded-xl overflow-hidden border border-white/15 bg-black/20 backdrop-blur-[2px]">
-              <div
-                className="absolute inset-x-0 bottom-2 border-b-2 border-dashed opacity-35"
-                style={{ borderColor: holidayTheme.palette.light }}
-              />
-              <div className="tiki-ad-drive-slow absolute top-0.5 left-0 opacity-90">
-                <img
-                  src="/assets/mascot/mas_tiki_20.png"
-                  alt=""
-                  referrerPolicy="no-referrer"
-                  className="h-9 w-auto object-contain"
-                />
-              </div>
-              <div className="tiki-ad-drive absolute bottom-0.5 left-0">
-                <img
-                  src="/assets/mascot/mas_tiki_21.png"
-                  alt=""
-                  referrerPolicy="no-referrer"
-                  className="h-11 w-auto object-contain drop-shadow-md"
-                />
-              </div>
+          {/* National TIKI brand footer strip paired with official ornament stickers */}
+          <div className="space-y-2.5 pt-8">
+            <div className="flex flex-wrap items-center justify-between gap-3 text-[11px] font-semibold tracking-wide text-white/80">
+              <span>#PaketmuDuniaku · TIKI Lebih Mudah Kirim Paket</span>
+              <span className="text-white/65">Medan · Jakarta · Surabaya · Bali · Makassar · Palu</span>
             </div>
 
-            <div className="flex items-center justify-between gap-4 border-t border-white/15 pt-4">
+            <div className="flex items-center justify-between gap-4 border-t border-white/15 pt-3.5">
               <div className="flex items-center gap-3">
                 <span className="text-xs text-white/85">© {new Date().getFullYear()} by Fariz Naim · Kota Palu</span>
               </div>
@@ -443,7 +518,7 @@ export function LoginView() {
           )}
 
           {/* ================= LOGIN TAB ================= */}
-          {tab === 'login' && (
+          {tab === 'login' && !forgotOpen && (
             <form key="tab-login" onSubmit={handleLoginSubmit} className="space-y-4 tiki-enter-daily">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
@@ -464,9 +539,23 @@ export function LoginView() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Password
-                </label>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Password
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setForgotOpen(true);
+                      setForgotIdentifier(loginUsername.trim());
+                      setForgotFeedback(null);
+                      clearAuthError();
+                    }}
+                    className="text-[11px] font-semibold text-[#0040C0] hover:text-[#002B7F] hover:underline cursor-pointer"
+                  >
+                    Lupa Password?
+                  </button>
+                </div>
                 <div className="relative">
                   <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
@@ -510,9 +599,173 @@ export function LoginView() {
               </button>
 
               <p className="text-[11px] text-slate-500 text-center pt-1">
-                Sesi login akan otomatis keluar jika web tidak digunakan selama lebih dari 3 jam.
+                Sesi login akan berakhir jika web tidak digunakan selama lebih dari 6 jam.
               </p>
             </form>
+          )}
+
+          {/* ================= FORGOT PASSWORD FLOW ================= */}
+          {tab === 'login' && forgotOpen && (
+            <div key="tab-forgot" className="space-y-4 tiki-enter-daily">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                  <KeyRound className="w-4 h-4 text-[#0040C0]" />
+                  Pemulihan Password
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForgotOpen(false);
+                    setForgotFeedback(null);
+                  }}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  Kembali Masuk
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForgotMode('google');
+                    setForgotFeedback(null);
+                  }}
+                  className={`py-1.5 px-2 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                    forgotMode === 'google' ? 'bg-[#0040C0] text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Akun Google
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForgotMode('otp');
+                    setForgotFeedback(null);
+                  }}
+                  className={`py-1.5 px-2 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                    forgotMode === 'otp' ? 'bg-[#0040C0] text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Kode OTP Gmail
+                </button>
+              </div>
+
+              {forgotFeedback && (
+                <div
+                  className={`flex items-start gap-2 p-3 rounded-lg border text-xs ${
+                    forgotFeedback.tone === 'success'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : 'bg-red-50 border-red-200 text-red-800'
+                  }`}
+                >
+                  {forgotFeedback.tone === 'success' ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  ) : (
+                    <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                  )}
+                  <span className="leading-snug">{forgotFeedback.text}</span>
+                </div>
+              )}
+
+              {forgotMode === 'google' ? (
+                <form onSubmit={handleGoogleForgotReset} className="space-y-3">
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    Masukkan password baru, lalu verifikasi kepemilikan Gmail yang terhubung ke akun Anda melalui jendela Google.
+                  </p>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={forgotNewPw}
+                    onChange={(e) => setForgotNewPw(e.target.value)}
+                    placeholder="Password baru (min. 6 karakter)"
+                    className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 bg-white focus:border-[#0040C0] focus:ring-2 focus:ring-[#0040C0]/15 focus:outline-none"
+                  />
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={forgotConfirmPw}
+                    onChange={(e) => setForgotConfirmPw(e.target.value)}
+                    placeholder="Ulangi password baru"
+                    className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 bg-white focus:border-[#0040C0] focus:ring-2 focus:ring-[#0040C0]/15 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={forgotBusy}
+                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#0040C0] hover:bg-[#002B7F] disabled:opacity-60 text-white text-xs font-bold cursor-pointer transition-colors"
+                  >
+                    {forgotBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Mail className="w-4 h-4" />}
+                    Verifikasi Google & Reset Password
+                  </button>
+                </form>
+              ) : (
+                <form onSubmit={handleConfirmForgotOtp} className="space-y-3">
+                  <div className="space-y-2">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Username atau Alamat Gmail Terdaftar
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        required
+                        value={forgotIdentifier}
+                        onChange={(e) => setForgotIdentifier(e.target.value)}
+                        placeholder="plw.nama / nama@gmail.com"
+                        className="flex-1 min-w-0 px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white focus:border-[#0040C0] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={forgotBusy}
+                        onClick={() => void handleRequestForgotOtp()}
+                        className="px-3 py-2 rounded-lg bg-[#002B7F] hover:bg-[#0040C0] disabled:opacity-60 text-white text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        {forgotOtpSent ? 'Kirim Ulang' : 'Kirim OTP'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <input
+                    type="text"
+                    required
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={forgotCode}
+                    onChange={(e) => setForgotCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="Kode OTP 6 digit dari Gmail"
+                    className="w-full px-3.5 py-2.5 text-sm font-mono tracking-[0.2em] rounded-lg border border-slate-300 bg-white focus:border-[#0040C0] focus:outline-none"
+                  />
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={forgotNewPw}
+                    onChange={(e) => setForgotNewPw(e.target.value)}
+                    placeholder="Password baru (min. 6 karakter)"
+                    className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 bg-white focus:border-[#0040C0] focus:outline-none"
+                  />
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={forgotConfirmPw}
+                    onChange={(e) => setForgotConfirmPw(e.target.value)}
+                    placeholder="Ulangi password baru"
+                    className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 bg-white focus:border-[#0040C0] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={forgotBusy}
+                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#0040C0] hover:bg-[#002B7F] disabled:opacity-60 text-white text-xs font-bold cursor-pointer transition-colors"
+                  >
+                    {forgotBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />}
+                    Konfirmasi & Reset Password
+                  </button>
+                </form>
+              )}
+            </div>
           )}
 
           {/* ================= REGISTER TAB ================= */}
@@ -555,7 +808,9 @@ export function LoginView() {
                     </div>
                     <div className="flex justify-between gap-2">
                       <span className="text-slate-500">Email Google</span>
-                      <span className="text-slate-700 truncate">{pendingAccount.googleEmail || '—'}</span>
+                      <span className="text-slate-700 min-w-0 flex-1 text-right">
+                        <MarqueeText>{pendingAccount.googleEmail || '—'}</MarqueeText>
+                      </span>
                     </div>
                     <div className="flex justify-between gap-2">
                       <span className="text-slate-500">Status</span>
@@ -660,7 +915,9 @@ export function LoginView() {
                     <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                     <div className="min-w-0 flex-1">
                       <p className="font-semibold">Akun Google Terverifikasi</p>
-                      <p className="text-[11px] text-emerald-700 truncate">{verifiedGoogle.email}</p>
+                      <p className="text-[11px] text-emerald-700">
+                        <MarqueeText>{verifiedGoogle.email}</MarqueeText>
+                      </p>
                     </div>
                   </div>
 

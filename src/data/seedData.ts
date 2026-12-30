@@ -26,7 +26,7 @@ export const DAILY_MENU_DEFINITION: SeedMenuDefinition = {
   id: DAILY_MENU_ID,
   name: 'Laporan Harian',
   slug: 'laporan-harian',
-  description: 'Lembar input spreadsheet harian live update untuk PT. TIKI IRHANA BERKAH Cabang Utama Kota Palu.',
+  description: 'Lembar input spreadsheet harian live update untuk PT. TIKI IRHANA BERKAH Agen Utama Kota Palu.',
   type: 'keduanya',
   icon: 'FileSpreadsheet',
   color: '#0040C0',
@@ -57,7 +57,7 @@ export interface SeedTransactionDraft {
 }
 
 /**
- * Generates sample daily report records for PT. TIKI IRHANA BERKAH Cabang Utama Kota Palu.
+ * Generates sample daily report records for PT. TIKI IRHANA BERKAH Agen Utama Kota Palu.
  */
 export function buildSampleTikiTransactions(year: number): SeedTransactionDraft[] {
   const pad = (m: number) => String(m).padStart(2, '0');

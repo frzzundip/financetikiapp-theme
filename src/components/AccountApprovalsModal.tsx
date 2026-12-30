@@ -14,6 +14,8 @@ import {
   Lock,
   LockOpen,
 } from 'lucide-react';
+import { MarqueeText } from './MarqueeText';
+import { AppModal } from './AppModal';
 import {
   LOCKABLE_MENU_ITEMS,
   type AppSessionUser,
@@ -192,9 +194,9 @@ export function AccountApprovalsModal({
   });
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[2px] flex items-center justify-center p-4 no-print">
+    <AppModal onClose={onClose} className="no-print">
       <div
-        className={`tiki-enter-dashboard bg-white rounded-2xl border border-slate-200/80 shadow-2xl w-full max-w-4xl max-h-[88vh] flex flex-col overflow-hidden ${holidayTheme.loginCardBorderClass}`}
+        className={`bg-white rounded-2xl border border-slate-200/80 shadow-2xl w-full max-w-4xl max-h-[88vh] flex flex-col overflow-hidden ${holidayTheme.loginCardBorderClass}`}
       >
         {/* Top themed accent ribbon */}
         <div
@@ -214,15 +216,15 @@ export function AccountApprovalsModal({
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <h3 className={`text-base font-bold truncate ${titleFontClass}`}>
-                  Notifikasi &amp; Izin Akses Akun / Menu
+                <h3 className={`text-base font-bold min-w-0 ${titleFontClass}`}>
+                  <MarqueeText>Notifikasi &amp; Izin Akses Akun / Menu</MarqueeText>
                 </h3>
                 <span className={`hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold ${holidayTheme.badgeClass}`}>
                   {holidayTheme.sidebarChip}
                 </span>
               </div>
-              <p className={`text-[11px] truncate ${holidayTheme.subtitleClass}`}>
-                DIREKTUR &amp; ADMIN TIKI PLW · Atur izin login karyawan &amp; akses menu terkunci
+              <p className={`text-[11px] ${holidayTheme.subtitleClass}`}>
+                <MarqueeText>DIREKTUR &amp; ADMIN TIKI PLW · Atur izin login karyawan &amp; akses menu terkunci</MarqueeText>
               </p>
             </div>
           </div>
@@ -301,8 +303,8 @@ export function AccountApprovalsModal({
                             Menunggu Izin
                           </span>
                         </div>
-                        <p className="text-[11px] text-slate-600 truncate">
-                          Email Google: <strong>{acc.googleEmail || '—'}</strong> · Daftar: {formatTimestamp(acc.createdAt)}
+                        <p className="text-[11px] text-slate-600">
+                          <MarqueeText>Email Google: <strong>{acc.googleEmail || '—'}</strong> · Daftar: {formatTimestamp(acc.createdAt)}</MarqueeText>
                         </p>
                       </div>
 
@@ -588,6 +590,6 @@ export function AccountApprovalsModal({
           </button>
         </div>
       </div>
-    </div>
+    </AppModal>
   );
 }

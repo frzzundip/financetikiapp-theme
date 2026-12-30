@@ -8,6 +8,7 @@ import type {
   DebtStatus,
   FinancialTransaction,
   TransactionStatus,
+  TrashItem,
 } from '../types/finance';
 import type {
   CorporateCompanyPayload,
@@ -101,8 +102,10 @@ export interface LiveStreamHandlers {
   onSubAgensUpdate?: (payload: { subAgens: string[]; actorId?: string; actorName?: string }) => void;
   onDebtUpsert?: (debt: DebtRecord, meta: { actorId?: string; actorName?: string; kind: 'created' | 'updated' }) => void;
   onDebtDelete?: (payload: { id: string; scope?: DebtScope; actorId?: string; actorName?: string }) => void;
+  onTrashUpdate?: (payload: { trashId?: string; actorId?: string; actorName?: string }) => void;
   onAvatarUpdate?: (avatar: LiveAvatarEvent) => void;
   onAccountsUpdate?: (payload: LiveAccountsEvent) => void;
+  onDataRestored?: () => void;
   onSessionRevoked?: (reason?: string) => void;
 }
 
@@ -309,6 +312,19 @@ export function connectLiveFinanceStream(handlers: LiveStreamHandlers): () => vo
       }
     });
 
+    es.addEventListener('trash:updated', (evt) => {
+      const data = safeParse((evt as MessageEvent<string>).data);
+      handlers.onTrashUpdate?.({
+        trashId: typeof data?.trashId === 'string' ? data.trashId : undefined,
+        actorId: typeof data?.actorId === 'string' ? data.actorId : undefined,
+        actorName: typeof data?.actorName === 'string' ? data.actorName : undefined,
+      });
+    });
+
+    es.addEventListener('data:restored', () => {
+      handlers.onDataRestored?.();
+    });
+
     es.addEventListener('avatar:updated', (evt) => {
       const data = safeParse((evt as MessageEvent<string>).data);
       if (typeof data?.id === 'string' && typeof data?.username === 'string') {
@@ -451,7 +467,8 @@ export async function updateTransactionServer(
 
 export async function updateTransactionStatusServer(
   txId: string,
-  status: TransactionStatus
+  status: TransactionStatus,
+  paymentMethod?: string
 ): Promise<FinancialTransaction> {
   const resp = await fetch(
     `/api/data/transactions/${encodeURIComponent(txId)}/status`,
@@ -459,7 +476,7 @@ export async function updateTransactionStatusServer(
       method: 'POST',
       headers: buildJsonHeaders(),
       credentials: 'include',
-      body: JSON.stringify({ status }),
+      body: JSON.stringify(paymentMethod ? { status, paymentMethod } : { status }),
     }
   );
   if (!resp.ok) {
@@ -728,3 +745,114 @@ export async function deleteDebtServer(debtId: string): Promise<string[]> {
   const data = (await resp.json()) as { deletedTxIds?: string[] };
   return Array.isArray(data.deletedTxIds) ? data.deletedTxIds : [];
 }
+
+export async function fetchTrashServer(): Promise<TrashItem[]> {
+  const resp = await fetch('/api/data/trash', {
+    method: 'GET',
+    headers: { 'X-Requested-With': 'XMLHttpRequest' },
+    credentials: 'include',
+  });
+  if (!resp.ok) {
+    throw new Error(await parseError(resp, 'Gagal memuat riwayat hapus.'));
+  }
+  const data = (await resp.json()) as { items?: TrashItem[] };
+  return Array.isArray(data.items) ? data.items : [];
+}
+
+export async function restoreTrashItemServer(trashId: string): Promise<{
+  item: TrashItem;
+  restoredTx?: FinancialTransaction;
+  restoredTxs?: FinancialTransaction[];
+  restoredDebt?: DebtRecord;
+}> {
+  const resp = await fetch(`/api/data/trash/${encodeURIComponent(trashId)}/restore`, {
+    method: 'POST',
+    headers: buildJsonHeaders(),
+    credentials: 'include',
+  });
+  if (!resp.ok) {
+    throw new Error(await parseError(resp, 'Gagal memulihkan data.'));
+  }
+  const data = (await resp.json()) as {
+    item: TrashItem;
+    restoredTx?: Record<string, unknown>;
+    restoredTxs?: Record<string, unknown>[];
+    restoredDebt?: Record<string, unknown>;
+  };
+  return {
+    item: data.item,
+    restoredTx: data.restoredTx ? hydrateTransaction(data.restoredTx) : undefined,
+    restoredTxs: Array.isArray(data.restoredTxs)
+      ? data.restoredTxs.map((t) => hydrateTransaction(t))
+      : undefined,
+    restoredDebt: data.restoredDebt ? hydrateDebt(data.restoredDebt) : undefined,
+  };
+}
+
+export async function deleteTrashPermanentServer(trashId: string): Promise<void> {
+  const resp = await fetch(`/api/data/trash/${encodeURIComponent(trashId)}`, {
+    method: 'DELETE',
+    headers: buildJsonHeaders(),
+    credentials: 'include',
+  });
+  if (!resp.ok) {
+    throw new Error(await parseError(resp, 'Gagal menghapus permanen data.'));
+  }
+}
+
+export async function emptyTrashServer(): Promise<number> {
+  const resp = await fetch('/api/data/trash/empty', {
+    method: 'POST',
+    headers: buildJsonHeaders(),
+    credentials: 'include',
+  });
+  if (!resp.ok) {
+    throw new Error(await parseError(resp, 'Gagal mengosongkan tempat sampah.'));
+  }
+  const data = (await resp.json()) as { removed?: number };
+  return Number(data.removed || 0);
+}
+
+export interface FullBackupPayload {
+  version: number;
+  exportedAt: string;
+  exportedBy?: string;
+  accounts: Record<string, unknown>[];
+  financeStore: Record<string, unknown>;
+}
+
+export async function exportFullBackupServer(): Promise<FullBackupPayload> {
+  const resp = await fetch('/api/data/backup/export', {
+    method: 'GET',
+    headers: { 'X-Requested-With': 'XMLHttpRequest' },
+    credentials: 'include',
+  });
+  if (!resp.ok) {
+    throw new Error(await parseError(resp, 'Gagal mengunduh cadangan data.'));
+  }
+  return (await resp.json()) as FullBackupPayload;
+}
+
+export async function restoreFullBackupServer(payload: FullBackupPayload): Promise<{
+  ok: boolean;
+  restoredAccounts: number;
+  restoredTransactions: number;
+  restoredDebts: number;
+}> {
+  const resp = await fetch('/api/data/backup/restore', {
+    method: 'POST',
+    headers: buildJsonHeaders(),
+    credentials: 'include',
+    body: JSON.stringify(payload),
+  });
+  if (!resp.ok) {
+    throw new Error(await parseError(resp, 'Gagal memulihkan cadangan data.'));
+  }
+  return (await resp.json()) as {
+    ok: boolean;
+    restoredAccounts: number;
+    restoredTransactions: number;
+    restoredDebts: number;
+  };
+}
+

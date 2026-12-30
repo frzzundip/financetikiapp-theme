@@ -1,7 +1,10 @@
 import type { HolidayRouteKey, HolidayTheme } from '../lib/holidayTheme';
+import type { WeatherAtmosphere } from '../lib/weather';
 import { getHolidayTitleFontClass, getThemeOrnaments } from '../lib/mascotAssets';
 import { TikiMascotSvg } from './TikiMascotSvg';
 import { TikiLogo } from './TikiLogo';
+import { WeatherAmbientOverlay } from './WeatherAmbientOverlay';
+import { MarqueeText } from './MarqueeText';
 
 /**
  * Full-viewport ambient themed canvas behind the main workspace (center & side edges).
@@ -13,9 +16,13 @@ import { TikiLogo } from './TikiLogo';
 export function ThemeAmbientBackdrop({
   theme,
   route,
+  weatherAtmosphere = 'sunny',
+  hasWeather = false,
 }: {
   theme: HolidayTheme;
   route: HolidayRouteKey;
+  weatherAtmosphere?: WeatherAtmosphere;
+  hasWeather?: boolean;
 }) {
   const { primary, secondary, tertiary } = theme.palette;
   const isHoliday = theme.isHoliday !== false;
@@ -79,6 +86,9 @@ export function ThemeAmbientBackdrop({
           />
         </>
       )}
+
+      {/* Live weather atmosphere blended seamlessly with the holiday/monthly theme */}
+      <WeatherAmbientOverlay atmosphere={weatherAtmosphere} hasWeather={hasWeather} />
     </div>
   );
 }
@@ -91,9 +101,13 @@ export function ThemeAmbientBackdrop({
 export function ThemeBottomShowcase({
   theme,
   route,
+  weatherOverlay = 'transparent',
+  weatherLabel,
 }: {
   theme: HolidayTheme;
   route: HolidayRouteKey;
+  weatherOverlay?: string;
+  weatherLabel?: string;
 }) {
   const { primary, secondary, light } = theme.palette;
   const copy = theme.routeCopy[route] || theme.routeCopy.dashboard;
@@ -107,6 +121,7 @@ export function ThemeBottomShowcase({
     'Antar Kota, Daerah & Pelosok Nusantara',
     'Pengiriman Lintas Negara',
     theme.badgeText,
+    ...(weatherLabel ? [weatherLabel] : []),
     copy.title,
   ];
 
@@ -117,6 +132,14 @@ export function ThemeBottomShowcase({
           isHoliday ? 'tiki-gradient-flow' : ''
         } ${theme.bannerBgClass} ${theme.bannerBorderClass}`}
       >
+        {/* Subtle live weather tint harmonized over the banner theme */}
+        {weatherOverlay && weatherOverlay !== 'transparent' && (
+          <div
+            className="pointer-events-none absolute inset-0 z-0"
+            style={{ background: weatherOverlay }}
+            aria-hidden="true"
+          />
+        )}
         {/* Diagonal glossy light sheen */}
         <div
           className={`tiki-ad-sheen pointer-events-none absolute inset-y-0 left-0 w-1/3 ${
@@ -136,8 +159,8 @@ export function ThemeBottomShowcase({
               <p className={`text-xs sm:text-sm font-extrabold tracking-tight ${titleFontClass} ${theme.titleClass}`}>
                 #PaketmuDuniaku
               </p>
-              <p className={`text-[11px] font-medium truncate ${theme.subtitleClass}`}>
-                TIKI Lebih Mudah Kirim Paket · {theme.badgeText}
+              <p className={`text-[11px] font-medium ${theme.subtitleClass}`}>
+                <MarqueeText>TIKI Lebih Mudah Kirim Paket · {theme.badgeText}</MarqueeText>
               </p>
             </div>
           </div>
@@ -165,44 +188,54 @@ export function ThemeBottomShowcase({
           </div>
         </div>
 
-        {/* Commercial kinetic highway track with real 3D Mas TIKI truck, scooter & airplane */}
-        <div className="relative z-10 h-14 overflow-hidden border-y border-white/15 bg-black/15">
+        {/* Synchronized orderly convoy track — mascots share one speed & fixed spacing so they never collide */}
+        <div className="relative z-10 h-16 overflow-hidden border-y border-white/15 bg-black/15">
           <div
             className="absolute inset-x-0 bottom-2 border-b-2 border-dashed opacity-35"
             style={{ borderColor: light }}
           />
-          {/* 3D Mas TIKI flying airplane lane (holiday or monthly gentle pass) */}
-          <div className="tiki-ad-drive-slow absolute top-0.5 left-0 opacity-90">
-            <img
-              src="/assets/mascot/mas_tiki_20.png"
-              alt=""
-              referrerPolicy="no-referrer"
-              className="h-10 w-auto object-contain drop-shadow-md"
-            />
+          <div className="tiki-ad-convoy h-full">
+            {[0, 1].map((dup) => (
+              <div
+                key={dup}
+                className="w-1/2 shrink-0 h-full flex items-end justify-around px-10 sm:px-16"
+                aria-hidden={dup === 1 ? true : undefined}
+              >
+                {/* Road lane: 3D Mas TIKI Cargo Truck */}
+                <div className="tiki-convoy-bob-road pb-0.5 shrink-0">
+                  <img
+                    src="/assets/mascot/mas_tiki_21.png"
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    className="h-12 w-auto object-contain drop-shadow-lg"
+                  />
+                </div>
+                {/* Upper sky lane: 3D Mas TIKI Airplane */}
+                <div className="tiki-convoy-bob-air mb-3.5 shrink-0 opacity-95">
+                  <img
+                    src="/assets/mascot/mas_tiki_20.png"
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    className="h-10 w-auto object-contain drop-shadow-md"
+                  />
+                </div>
+                {/* Upper express lane (major holidays): 3D Mas TIKI Superhero Courier */}
+                {isHoliday && (
+                  <div
+                    className="tiki-convoy-bob-air mb-3 shrink-0 opacity-95"
+                    style={{ animationDelay: '-1.4s' }}
+                  >
+                    <img
+                      src="/assets/mascot/mas_tiki_29.png"
+                      alt=""
+                      referrerPolicy="no-referrer"
+                      className="h-9 w-auto object-contain drop-shadow-md"
+                    />
+                  </div>
+                )}
+              </div>
+            ))}
           </div>
-          {/* 3D Mas TIKI cargo truck lane */}
-          <div className="tiki-ad-drive absolute bottom-0.5 left-0">
-            <img
-              src="/assets/mascot/mas_tiki_21.png"
-              alt=""
-              referrerPolicy="no-referrer"
-              className="h-12 w-auto object-contain drop-shadow-lg"
-            />
-          </div>
-          {/* Extra festive superhero courier lane ONLY on major holidays */}
-          {isHoliday && (
-            <div
-              className="tiki-ad-drive absolute top-1 left-0 opacity-95"
-              style={{ animationDelay: '-5.5s', animationDuration: '10.5s' }}
-            >
-              <img
-                src="/assets/mascot/mas_tiki_29.png"
-                alt=""
-                referrerPolicy="no-referrer"
-                className="h-9 w-auto object-contain drop-shadow-md"
-              />
-            </div>
-          )}
         </div>
 
         {/* Smooth looping kinetic brand marquee */}
@@ -230,7 +263,7 @@ export function ThemeBottomShowcase({
           style={{ background: theme.accentGradientStyle }}
           aria-hidden="true"
         />
-        <span>© {new Date().getFullYear()} by Fariz Naim · PT. TIKI IRHANA BERKAH · Cabang Utama Kota Palu</span>
+        <span>© {new Date().getFullYear()} by Fariz Naim · PT. TIKI IRHANA BERKAH · Agen Utama Kota Palu</span>
       </footer>
     </div>
   );

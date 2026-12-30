@@ -1,4 +1,5 @@
 import { useAuth } from '../context/AuthContext';
+import { MarqueeText } from './MarqueeText';
 
 interface UserAvatarChipProps {
   uid?: string | null;
@@ -110,9 +111,9 @@ export function UserAvatarChip({
         </span>
       )}
       {showName && (
-        <span className={`truncate ${nameClassName}`} title={displayName}>
+        <MarqueeText className={`min-w-0 flex-1 ${nameClassName}`} title={displayName}>
           {displayName}
-        </span>
+        </MarqueeText>
       )}
     </span>
   );

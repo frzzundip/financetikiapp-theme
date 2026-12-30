@@ -175,6 +175,31 @@ export function formatDateTimeWithTzID(
   return `${formatDateTimeID(date, tzId)} ${label}`;
 }
 
+export function formatRestoredBadgeID(item: {
+  restoredByName?: string;
+  restoredAtMs?: number;
+  restoredTzId?: string;
+  restoredTz?: string;
+}): string | null {
+  if (!item.restoredAtMs) return null;
+  const date = toValidDate(item.restoredAtMs);
+  if (!date) return null;
+  const timeStr = formatTimeWithTzID(date, item.restoredTzId, item.restoredTz);
+  let dateStr = '';
+  try {
+    dateStr = new Intl.DateTimeFormat('id-ID', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      timeZone: item.restoredTzId || undefined,
+    }).format(date);
+  } catch {
+    dateStr = `${date.getDate()} ${(MONTH_NAMES_ID[date.getMonth()] || '').slice(0, 3)} ${date.getFullYear()}`;
+  }
+  const actor = (item.restoredByName || '').trim() || 'Akun';
+  return `Dipulihkan oleh ${actor} · ${timeStr} · ${dateStr}`;
+}
+
 export function slugify(input: string): string {
   return input
     .toLowerCase()

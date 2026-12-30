@@ -6,17 +6,23 @@ import {
   CalendarDays,
   CalendarRange,
   Building2,
+  Truck,
   MapPin,
   ShieldCheck,
   Lock,
   Bell,
   Camera,
   HandCoins,
+  Settings,
+  Info,
+  MoreVertical,
+  Trash2,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { TikiLogo } from './TikiLogo';
 import { TikiMascotSvg } from './TikiMascotSvg';
 import { InitialsAvatar } from './UserAvatarChip';
+import { MarqueeText } from './MarqueeText';
 import { HolidaySidebarBackdrop, HolidaySidebarBadge } from './HolidayDecorations';
 import { getActiveHolidayTheme } from '../lib/holidayTheme';
 import type { UserProfile, UserRole } from '../types/finance';
@@ -25,13 +31,17 @@ export type ActiveRoute =
   | 'dashboard'
   | 'daily'
   | 'corporate'
+  | 'cod'
   | 'sub_agen'
   | 'khusus'
   | 'utang'
   | 'monthly'
-  | 'annual';
+  | 'annual'
+  | 'settings'
+  | 'guide'
+  | 'trash';
 
-export const KARYAWAN_ALLOWED_ROUTES = new Set<ActiveRoute>(['daily', 'corporate', 'utang']);
+export const KARYAWAN_ALLOWED_ROUTES = new Set<ActiveRoute>(['daily', 'corporate', 'cod', 'utang', 'settings', 'guide', 'trash']);
 
 interface SidebarProps {
   activeRoute: ActiveRoute;
@@ -61,6 +71,7 @@ export const NAV_ITEMS: Array<{
   { route: 'daily', label: 'Laporan Keuangan Harian', icon: FileSpreadsheet },
   { route: 'utang', label: 'Utang', icon: HandCoins },
   { route: 'corporate', label: 'Pengiriman Corporate', icon: Building2 },
+  { route: 'cod', label: 'Pengiriman COD', icon: Truck },
   { route: 'sub_agen', label: 'Rekap Sub Agen', icon: MapPin },
   { route: 'khusus', label: 'Keuangan Khusus', icon: ShieldCheck },
   { route: 'monthly', label: 'Rekapitulasi Bulanan', icon: CalendarDays },
@@ -87,9 +98,28 @@ export function Sidebar({
 }: SidebarProps) {
   const rawAvatarSrc = profile?.avatarUrl?.trim() || '';
   const [imgFailed, setImgFailed] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     setImgFailed(false);
   }, [rawAvatarSrc]);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menuOpen]);
   const avatarSrc = imgFailed ? '' : rawAvatarSrc;
   const displayName = (profile?.displayName || username || 'Pegawai TIKI').trim();
 
@@ -134,7 +164,7 @@ export function Sidebar({
             PT. TIKI IRHANA BERKAH
           </p>
           <p className={`text-[10px] ${holidayTheme ? holidayTheme.sidebarSubtextClass : 'text-blue-300/80'}`}>
-            Cabang Utama Kota Palu
+            Agen Utama Kota Palu
           </p>
           <div className="mt-1 flex items-end justify-between gap-2">
             <HolidaySidebarBadge theme={holidayTheme} />
@@ -210,7 +240,7 @@ export function Sidebar({
                       : 'text-white/80'
                 }`}
               />
-              <span className="relative z-10 truncate flex-1 text-left">{label}</span>
+              <MarqueeText className="relative z-10 flex-1 text-left">{label}</MarqueeText>
               {isPending ? (
                 <span
                   className="relative z-10 w-2 h-2 rounded-full bg-amber-400 shrink-0"
@@ -237,7 +267,7 @@ export function Sidebar({
               className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13px] font-medium text-blue-100/90 hover:bg-white/10 hover:text-white transition-colors cursor-pointer"
             >
               <Bell className="w-4 h-4 shrink-0 text-amber-300" />
-              <span className="truncate flex-1 text-left">Izin Akun & Menu</span>
+              <MarqueeText className="flex-1 text-left">Izin Akun & Menu</MarqueeText>
               {pendingCount > 0 && (
                 <span className="px-1.5 py-0.5 min-w-[20px] text-center rounded-full bg-[#DC2626] text-white text-[10px] font-bold tabular-nums">
                   {pendingCount}
@@ -248,59 +278,138 @@ export function Sidebar({
         )}
       </nav>
 
-      {/* Logged-in User Footer */}
+      {/* Compact Logged-in User Footer with Overflow Menu */}
       <div
-        className={`relative z-10 p-3 border-t ${
-          holidayTheme ? holidayTheme.sidebarFooterClass : 'border-white/10 bg-[#001A4D]/60'
+        ref={menuRef}
+        className={`relative z-20 px-2.5 py-2 border-t ${
+          holidayTheme ? holidayTheme.sidebarFooterClass : 'border-white/10 bg-[#001A4D]/65'
         }`}
       >
-        <button
-          type="button"
-          onClick={() => {
-            onEditAvatar();
-            onCloseMobile();
-          }}
-          title="Klik untuk ganti foto profil"
-          className="w-full flex items-center gap-3 px-2 py-2 rounded-lg hover:bg-white/10 transition-colors cursor-pointer text-left group"
-        >
-          <div className="relative shrink-0">
-            {avatarSrc ? (
-              <img
-                src={avatarSrc}
-                alt={displayName}
-                referrerPolicy="no-referrer"
-                onError={() => setImgFailed(true)}
-                className="w-9 h-9 rounded-full object-cover border border-white/25"
-              />
-            ) : (
-              <InitialsAvatar
-                name={displayName}
-                seed={username || displayName}
-                className="w-9 h-9 text-xs border border-white/30 shadow-xs"
-              />
-            )}
-            <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-[#0040C0] border border-[#001A4D] flex items-center justify-center text-white group-hover:bg-blue-500 transition-colors">
-              <Camera className="w-2.5 h-2.5" />
-            </span>
+        {menuOpen && (
+          <div
+            role="menu"
+            aria-label="Menu akun"
+            className="absolute bottom-full right-2.5 left-2.5 mb-1.5 rounded-xl bg-white text-slate-800 border border-slate-200 shadow-2xl py-1.5 overflow-hidden z-50"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMenuOpen(false);
+                handleNav('settings');
+              }}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                activeRoute === 'settings'
+                  ? 'bg-blue-50 text-[#0040C0]'
+                  : 'text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <Settings className="w-3.5 h-3.5 shrink-0" />
+              <span>Pengaturan</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMenuOpen(false);
+                handleNav('trash');
+              }}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                activeRoute === 'trash'
+                  ? 'bg-blue-50 text-[#0040C0]'
+                  : 'text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <Trash2 className="w-3.5 h-3.5 shrink-0" />
+              <span>Riwayat Hapus</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMenuOpen(false);
+                handleNav('guide');
+              }}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                activeRoute === 'guide'
+                  ? 'bg-blue-50 text-[#0040C0]'
+                  : 'text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <Info className="w-3.5 h-3.5 shrink-0" />
+              <span>Panduan</span>
+            </button>
+            <div className="my-1 border-t border-slate-100" />
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMenuOpen(false);
+                onSignOut();
+              }}
+              className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-[#DC2626] hover:bg-red-50 transition-colors cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5 shrink-0" />
+              <span>Keluar Akun</span>
+            </button>
           </div>
-          <div className="min-w-0 flex-1">
-            <p className="text-sm font-semibold text-white truncate">
-              {profile?.displayName || 'Pegawai TIKI'}
-            </p>
-            <p className="text-[11px] text-blue-200/85 truncate">
-              {username ? `@${username} · ` : ''}
-              {roleLabel}
-            </p>
-          </div>
-        </button>
-        <button
-          type="button"
-          onClick={onSignOut}
-          className="mt-1 w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs font-semibold text-blue-100 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-        >
-          <LogOut className="w-3.5 h-3.5" />
-          Keluar Akun
-        </button>
+        )}
+
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              onEditAvatar();
+              onCloseMobile();
+            }}
+            title="Klik untuk ganti foto profil"
+            className="flex-1 min-w-0 flex items-center gap-2 px-1.5 py-1 rounded-lg hover:bg-white/10 transition-colors cursor-pointer text-left group"
+          >
+            <div className="relative shrink-0">
+              {avatarSrc ? (
+                <img
+                  src={avatarSrc}
+                  alt={displayName}
+                  referrerPolicy="no-referrer"
+                  onError={() => setImgFailed(true)}
+                  className="w-7 h-7 rounded-full object-cover border border-white/25"
+                />
+              ) : (
+                <InitialsAvatar
+                  name={displayName}
+                  seed={username || displayName}
+                  className="w-7 h-7 text-[10px] border border-white/30 shadow-xs"
+                />
+              )}
+              <span className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-[#0040C0] border border-[#001A4D] flex items-center justify-center text-white group-hover:bg-blue-500 transition-colors">
+                <Camera className="w-2 h-2" />
+              </span>
+            </div>
+            <div className="min-w-0 flex-1 leading-tight">
+              <p className="text-xs font-semibold text-white">
+                <MarqueeText>{profile?.displayName || 'Pegawai TIKI'}</MarqueeText>
+              </p>
+              <p className="text-[10px] text-blue-200/80">
+                <MarqueeText>{username ? `@${username}` : roleLabel}</MarqueeText>
+              </p>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMenuOpen((v) => !v)}
+            aria-label="Menu lainnya"
+            aria-expanded={menuOpen}
+            title="Pengaturan, Riwayat Hapus, Panduan & Keluar"
+            className={`p-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
+              menuOpen || activeRoute === 'settings' || activeRoute === 'guide' || activeRoute === 'trash'
+                ? 'bg-white/20 text-white'
+                : 'text-blue-100/85 hover:bg-white/10 hover:text-white'
+            }`}
+          >
+            <MoreVertical className="w-4 h-4" />
+          </button>
+        </div>
       </div>
     </div>
   );

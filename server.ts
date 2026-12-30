@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import nodemailer from 'nodemailer';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -13,9 +14,12 @@ const HOST = '0.0.0.0';
 const IS_PROD = process.env.NODE_ENV === 'production';
 
 const COOKIE_NAME = 'tiki_plw_session';
-const SESSION_IDLE_MS = 3 * 60 * 60 * 1000; // 3 hours
+const SESSION_IDLE_MS = 6 * 60 * 60 * 1000; // 6 hours
+const TRASH_RETENTION_MS = 5 * 24 * 60 * 60 * 1000; // 5 days
 
-const DATA_DIR = path.join(__dirname, '.data');
+const DATA_DIR = process.env.DATA_DIR
+  ? path.resolve(process.env.DATA_DIR)
+  : path.join(__dirname, '.data');
 const ACCOUNTS_FILE = path.join(DATA_DIR, 'accounts.json');
 const SESSIONS_FILE = path.join(DATA_DIR, 'sessions.json');
 const FINANCE_FILE = path.join(DATA_DIR, 'finance.json');
@@ -43,7 +47,14 @@ interface FinanceStore {
   customKhususCategories: string[];
   customSubAgens: string[];
   debts: Record<string, Record<string, unknown>>;
+  trashItems: Record<string, Record<string, unknown>>;
   updatedAt: number;
+}
+
+interface AccountPreferences {
+  defaultPaymentMethod?: 'Transfer Bank' | 'Tunai / Kas' | 'QRIS' | 'Giro / Cek' | 'Tempo Korporat';
+  autoSyncCorporateNotes?: boolean;
+  weatherThemeEnabled?: boolean;
 }
 
 interface AccountRecord {
@@ -67,6 +78,7 @@ interface AccountRecord {
   isBuiltIn?: boolean;
   allowedMenus?: LockableMenuRoute[];
   menuRequests?: MenuAccessRequest[];
+  preferences?: AccountPreferences;
 }
 
 interface SessionRecord {
@@ -98,6 +110,7 @@ interface PublicAccount {
   isBuiltIn?: boolean;
   allowedMenus?: LockableMenuRoute[];
   menuRequests?: MenuAccessRequest[];
+  preferences?: AccountPreferences;
 }
 
 // Precomputed salted scrypt hashes (salt:hex) so plaintext passwords never appear in source.
@@ -176,7 +189,7 @@ function getBuiltInAccounts(): AccountRecord[] {
       role: 'direktur',
       status: 'approved',
       passwordHash: direkturEnvPw ? hashPassword(direkturEnvPw) : BUILT_IN_DIREKTUR_HASH,
-      branch: 'Cabang Utama Kota Palu',
+      branch: 'Agen Utama Kota Palu',
       department: 'Direksi',
       createdAt: ts,
       updatedAt: ts,
@@ -191,7 +204,7 @@ function getBuiltInAccounts(): AccountRecord[] {
       role: 'admin',
       status: 'approved',
       passwordHash: naimEnvPw ? hashPassword(naimEnvPw) : BUILT_IN_NAIM_HASH,
-      branch: 'Cabang Utama Kota Palu',
+      branch: 'Agen Utama Kota Palu',
       department: 'Manajemen Keuangan',
       createdAt: ts,
       updatedAt: ts,
@@ -208,16 +221,31 @@ let sessions: Record<string, SessionRecord> = {};
 function initStore() {
   ensureDataDir();
   const loadedAccounts = loadJson<AccountRecord[]>(ACCOUNTS_FILE, []);
+  const direkturEnvPw = (process.env.DIREKTUR_PASSWORD || '').trim();
+  const naimEnvPw = (process.env.NAIM_PASSWORD || '').trim();
   const builtIns = getBuiltInAccounts().map((bi) => {
     const saved = loadedAccounts.find((a) => a.id === bi.id || a.username === bi.username);
     if (!saved) return bi;
+    const hasEnvOverride =
+      (bi.id === 'builtin_direktur' && Boolean(direkturEnvPw)) ||
+      (bi.id === 'builtin_naim' && Boolean(naimEnvPw));
     return {
       ...bi,
+      username: typeof saved.username === 'string' && saved.username.trim() ? saved.username.trim().toLowerCase() : bi.username,
+      displayName: typeof saved.displayName === 'string' && saved.displayName.trim() ? saved.displayName.trim().slice(0, 100) : bi.displayName,
+      passwordHash: hasEnvOverride
+        ? bi.passwordHash
+        : typeof saved.passwordHash === 'string' && saved.passwordHash.includes(':')
+          ? saved.passwordHash
+          : bi.passwordHash,
+      branch: typeof saved.branch === 'string' && saved.branch.trim() ? saved.branch.trim().slice(0, 80) : bi.branch,
+      department: typeof saved.department === 'string' && saved.department.trim() ? saved.department.trim().slice(0, 80) : bi.department,
       avatarUrl: typeof saved.avatarUrl === 'string' ? saved.avatarUrl : bi.avatarUrl,
       googleUid: saved.googleUid || bi.googleUid,
       googleEmail: saved.googleEmail || bi.googleEmail,
       googleAvatarUrl:
         typeof saved.googleAvatarUrl === 'string' ? saved.googleAvatarUrl : bi.googleAvatarUrl,
+      preferences: saved.preferences && typeof saved.preferences === 'object' ? saved.preferences : bi.preferences,
       createdAt: saved.createdAt || bi.createdAt,
       updatedAt: saved.updatedAt || bi.updatedAt,
     };
@@ -257,7 +285,11 @@ function toPublicAccount(acc: AccountRecord): PublicAccount {
     googleEmail: acc.googleEmail,
     googleAvatarUrl: acc.googleAvatarUrl,
     avatarUrl: acc.avatarUrl,
-    branch: acc.branch,
+    branch:
+      typeof acc.branch === 'string' &&
+      acc.branch.trim().toLowerCase() === 'cabang utama kota palu'
+        ? 'Agen Utama Kota Palu'
+        : acc.branch,
     department: acc.department,
     createdAt: acc.createdAt,
     updatedAt: acc.updatedAt,
@@ -267,6 +299,7 @@ function toPublicAccount(acc: AccountRecord): PublicAccount {
     isBuiltIn: acc.isBuiltIn,
     allowedMenus: Array.isArray(acc.allowedMenus) ? acc.allowedMenus : [],
     menuRequests: Array.isArray(acc.menuRequests) ? acc.menuRequests : [],
+    preferences: acc.preferences && typeof acc.preferences === 'object' ? acc.preferences : undefined,
   };
 }
 
@@ -295,7 +328,15 @@ function isLockableMenu(val: unknown): val is LockableMenuRoute {
 
 function canUserAccessRoute(acc: AccountRecord, route: string): boolean {
   if (acc.role === 'direktur' || acc.role === 'admin') return true;
-  if (route === 'daily' || route === 'corporate') return true;
+  if (
+    route === 'daily' ||
+    route === 'corporate' ||
+    route === 'utang' ||
+    route === 'settings' ||
+    route === 'guide'
+  ) {
+    return true;
+  }
   return Array.isArray(acc.allowedMenus) && acc.allowedMenus.includes(route as LockableMenuRoute);
 }
 
@@ -308,6 +349,7 @@ let financeStore: FinanceStore = {
   customKhususCategories: [],
   customSubAgens: [],
   debts: {},
+  trashItems: {},
   updatedAt: Date.now(),
 };
 
@@ -351,6 +393,146 @@ function isFutureDateBeyondTolerance(dateStr: string): boolean {
   return dateStr > maxAllowed;
 }
 
+const LEGACY_CORP_NOTE_START = '--- Pengiriman Corporate (Otomatis) ---';
+const LEGACY_CORP_NOTE_END = '--- Akhir Pengiriman Corporate ---';
+const CORP_NOTE_LINE_REGEX = /^Pengiriman Corporate\s+(Perusahaan\s+.+?)\s+Resi\s+(.+?)\s+(?:sebesar\s+)?(Rp\s+[\d.]+)$/i;
+const COD_NOTE_LINE_REGEX = /^Pengiriman COD\s+((?:Tujuan|Penerima)\s+.+?)\s+Resi\s+(.+?)\s+(?:sebesar\s+)?(Rp\s+[\d.]+)$/i;
+
+function isServerCorporateShipmentTx(tx: Record<string, unknown>): boolean {
+  const idLower = String(tx.id || '').toLowerCase();
+  if (idLower.startsWith('daily_pin_') && idLower.endsWith('_pengiriman_corporate')) {
+    return false;
+  }
+  const catLower = String(tx.category || '').trim().toLowerCase();
+  if (catLower === 'pengiriman corporate' || catLower === 'pemasukan pengiriman corporate') {
+    return true;
+  }
+  const descLower = String(tx.description || '').trim().toLowerCase();
+  return descLower === 'pengiriman corporate' || descLower === 'pemasukan pengiriman corporate';
+}
+
+function isServerCodShipmentTx(tx: Record<string, unknown>): boolean {
+  const idLower = String(tx.id || '').toLowerCase();
+  if (idLower.startsWith('daily_pin_') && idLower.endsWith('_pengiriman_cod')) {
+    return false;
+  }
+  const catLower = String(tx.category || '').trim().toLowerCase();
+  if (catLower === 'pengiriman cod' || catLower === 'pemasukan pengiriman cod') {
+    return true;
+  }
+  const descLower = String(tx.description || '').trim().toLowerCase();
+  return descLower === 'pengiriman cod' || descLower === 'pemasukan pengiriman cod';
+}
+
+function resolveCorporateCompanyLabel(tx: Record<string, unknown>): string {
+  const companyId = typeof tx.companyId === 'string' ? tx.companyId.trim() : '';
+  const companyDoc = companyId ? financeStore.corporateCompanies[companyId] : undefined;
+  const rawName = String(companyDoc?.name || tx.description || '').trim();
+  const cleaned = rawName
+    .replace(/^pengiriman\s+corporate\s*/i, '')
+    .replace(/^perusahaan\s+/i, '')
+    .trim();
+  return cleaned ? `Perusahaan ${cleaned}` : 'Perusahaan -';
+}
+
+function resolveCodRecipientLabel(tx: Record<string, unknown>): string {
+  const rawName = String(tx.destination || tx.description || tx.recipient || '').trim();
+  const cleaned = rawName
+    .replace(/^pengiriman\s+cod\s*/i, '')
+    .replace(/^(?:tujuan|penerima)\s+/i, '')
+    .trim();
+  return cleaned ? `Tujuan ${cleaned}` : 'Tujuan -';
+}
+
+function buildCorporateNoteLines(dateISO: string): string[] {
+  const items = Object.values(financeStore.transactions)
+    .filter((tx) => String(tx.date || '') === dateISO && isServerCorporateShipmentTx(tx))
+    .sort((a, b) => Number(a.createdAtMs || 0) - Number(b.createdAtMs || 0));
+  return items.map((tx) => {
+    const companyPart = resolveCorporateCompanyLabel(tx);
+    const resiPart = String(tx.resi || tx.referenceNo || '').trim() || '-';
+    const amt = Math.max(0, Math.round(Number(tx.amount || 0)));
+    return `Pengiriman Corporate ${companyPart} Resi ${resiPart} sebesar Rp ${amt.toLocaleString('id-ID')}`;
+  });
+}
+
+function buildCodNoteLines(dateISO: string): string[] {
+  const items = Object.values(financeStore.transactions)
+    .filter((tx) => String(tx.date || '') === dateISO && isServerCodShipmentTx(tx))
+    .sort((a, b) => Number(a.createdAtMs || 0) - Number(b.createdAtMs || 0));
+  return items.map((tx) => {
+    const recipientPart = resolveCodRecipientLabel(tx);
+    const resiPart = String(tx.resi || tx.referenceNo || '').trim() || '-';
+    const amt = Math.max(0, Math.round(Number(tx.amount || 0)));
+    return `Pengiriman COD ${recipientPart} Resi ${resiPart} sebesar Rp ${amt.toLocaleString('id-ID')}`;
+  });
+}
+
+function stripCorporateNoteLines(content: string): string {
+  const escapedStart = LEGACY_CORP_NOTE_START.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const escapedEnd = LEGACY_CORP_NOTE_END.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const withoutLegacy = content.replace(
+    new RegExp(`\\n?${escapedStart}[\\s\\S]*?${escapedEnd}\\n?`, 'g'),
+    '\n'
+  );
+  const manualLines = withoutLegacy
+    .split(/\r?\n/)
+    .filter(
+      (line) =>
+        !CORP_NOTE_LINE_REGEX.test(line.trim()) && !COD_NOTE_LINE_REGEX.test(line.trim())
+    );
+  while (manualLines.length > 0 && manualLines[0].trim() === '') manualLines.shift();
+  while (manualLines.length > 0 && manualLines[manualLines.length - 1].trim() === '') manualLines.pop();
+  return manualLines.join('\n').trim();
+}
+
+function mergeManualNoteWithCorporate(manualContent: string, dateISO: string): string {
+  const manualClean = stripCorporateNoteLines(manualContent);
+  const lockedLines = [...buildCorporateNoteLines(dateISO), ...buildCodNoteLines(dateISO)];
+  if (lockedLines.length === 0) return manualClean.slice(0, 5000);
+  const block = lockedLines.join('\n');
+  if (!manualClean) return block.slice(0, 5000);
+  const maxManual = Math.max(0, 5000 - block.length - 1);
+  return `${block}\n${manualClean.slice(0, maxManual)}`;
+}
+
+function syncCorporateToDailyNote(
+  dateISO: string,
+  actor?: { id: string; googleUid?: string; displayName: string },
+  tzMeta?: { updatedTz: string; updatedTzId: string },
+  broadcast = true
+): Record<string, unknown> | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateISO)) return null;
+  const existing = financeStore.dailyNotes[dateISO] as Record<string, unknown> | undefined;
+  const currentContent = typeof existing?.content === 'string' ? existing.content : '';
+  const merged = mergeManualNoteWithCorporate(currentContent, dateISO);
+  if (merged === currentContent) return null;
+
+  if (!merged && !existing) return null;
+
+  const note: Record<string, unknown> = {
+    date: dateISO,
+    content: merged,
+    updatedBy: actor ? actor.googleUid || actor.id : String(existing?.updatedBy || 'system'),
+    updatedByName: actor ? actor.displayName : String(existing?.updatedByName || 'Sistem Corporate'),
+    updatedTz: tzMeta?.updatedTz || String(existing?.updatedTz || 'WITA'),
+    updatedTzId: tzMeta?.updatedTzId || String(existing?.updatedTzId || 'Asia/Makassar'),
+    updatedAtMs: Date.now(),
+  };
+  financeStore.dailyNotes[dateISO] = note;
+  saveFinanceStore();
+
+  if (broadcast) {
+    broadcastLiveEvent('note:updated', {
+      note,
+      actorId: actor?.id || 'system',
+      actorName: actor?.displayName || 'Sistem Corporate',
+      updatedAt: financeStore.updatedAt,
+    });
+  }
+  return note;
+}
+
 function initFinanceStore() {
   ensureDataDir();
   const loaded = loadJson<Partial<FinanceStore>>(FINANCE_FILE, {});
@@ -366,9 +548,64 @@ function initFinanceStore() {
     customKhususCategories: sanitizeStringList(loaded.customKhususCategories),
     customSubAgens: sanitizeStringList(loaded.customSubAgens),
     debts: loaded.debts && typeof loaded.debts === 'object' ? loaded.debts : {},
+    trashItems:
+      loaded.trashItems && typeof loaded.trashItems === 'object' ? loaded.trashItems : {},
     updatedAt: typeof loaded.updatedAt === 'number' ? loaded.updatedAt : Date.now(),
   };
+  // Ensure existing corporate shipment dates are synced cleanly into dailyNotes
+  const corpDates = new Set<string>();
+  for (const tx of Object.values(financeStore.transactions)) {
+    if (
+      (isServerCorporateShipmentTx(tx) || isServerCodShipmentTx(tx)) &&
+      typeof tx.date === 'string' &&
+      /^\d{4}-\d{2}-\d{2}$/.test(tx.date)
+    ) {
+      corpDates.add(tx.date);
+    }
+  }
+  for (const d of corpDates) {
+    const existing = financeStore.dailyNotes[d] as Record<string, unknown> | undefined;
+    const cur = typeof existing?.content === 'string' ? existing.content : '';
+    const merged = mergeManualNoteWithCorporate(cur, d);
+    if (merged !== cur) {
+      financeStore.dailyNotes[d] = {
+        date: d,
+        content: merged,
+        updatedBy: String(existing?.updatedBy || 'system'),
+        updatedByName: String(existing?.updatedByName || 'Sistem Corporate'),
+        updatedTz: String(existing?.updatedTz || 'WITA'),
+        updatedTzId: String(existing?.updatedTzId || 'Asia/Makassar'),
+        updatedAtMs: Date.now(),
+      };
+    }
+  }
+  purgeExpiredTrashItems(false);
   writeJsonAtomic(FINANCE_FILE, financeStore);
+}
+
+function purgeExpiredTrashItems(shouldBroadcast = false): number {
+  if (!financeStore?.trashItems) return 0;
+  const now = Date.now();
+  let removed = 0;
+  for (const [id, item] of Object.entries(financeStore.trashItems)) {
+    const deletedAtMs = Number(item?.deletedAtMs || 0);
+    // Only auto-purge un-restored or all expired trash items older than 5 days
+    if (deletedAtMs > 0 && now - deletedAtMs >= TRASH_RETENTION_MS) {
+      delete financeStore.trashItems[id];
+      removed += 1;
+    }
+  }
+  if (removed > 0) {
+    saveFinanceStore();
+    if (shouldBroadcast) {
+      broadcastLiveEvent('trash:updated', {
+        actorId: 'system',
+        actorName: 'Sistem',
+        updatedAt: financeStore.updatedAt,
+      });
+    }
+  }
+  return removed;
 }
 
 function saveFinanceStore() {
@@ -779,11 +1016,494 @@ app.get('/api/accounts/avatars', (req, res) => {
   res.json({ ok: true, avatars: list });
 });
 
+// Full backup restore endpoint (route-scoped 20MB JSON body limit, Direktur/Admin only)
+app.post(
+  '/api/data/backup/restore',
+  express.json({ limit: '20mb' }),
+  checkCsrf,
+  (req, res) => {
+    const active = getActiveSession(req);
+    if (!active || active.expired) {
+      clearSessionCookie(req, res);
+      res.status(401).json({
+        error: 'Sesi Anda telah berakhir. Silakan login kembali.',
+        expired: true,
+      });
+      return;
+    }
+    const actor = active.account;
+    if (actor.status !== 'approved' || (actor.role !== 'direktur' && actor.role !== 'admin')) {
+      res.status(403).json({
+        error: 'Hanya Direktur atau Admin yang dapat memulihkan cadangan data.',
+      });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const rawFinance = body.financeStore as Record<string, unknown> | undefined;
+    const rawAccounts = Array.isArray(body.accounts) ? (body.accounts as Record<string, unknown>[]) : [];
+    if (!rawFinance || typeof rawFinance !== 'object') {
+      res.status(400).json({ error: 'Format berkas cadangan tidak valid (financeStore tidak ditemukan).' });
+      return;
+    }
+
+    const isPlainObj = (v: unknown): v is Record<string, unknown> =>
+      Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+
+    // Merge accounts safely (preserve built-in IDs/roles and never drop current session actor)
+    let restoredAccounts = 0;
+    if (rawAccounts.length > 0) {
+      const nextById = new Map<string, AccountRecord>();
+      for (const existing of accounts) {
+        nextById.set(existing.id, existing);
+      }
+      for (const raw of rawAccounts) {
+        if (!isPlainObj(raw)) continue;
+        const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : '';
+        const username = typeof raw.username === 'string' ? raw.username.trim().toLowerCase() : '';
+        if (!id || !username) continue;
+        const existing = nextById.get(id);
+        if (existing?.isBuiltIn) {
+          const usernameTakenByOther = Array.from(nextById.values()).some(
+            (other) => other.id !== existing.id && other.username === username
+          );
+          nextById.set(id, {
+            ...existing,
+            username: usernameTakenByOther ? existing.username : username,
+            displayName:
+              typeof raw.displayName === 'string' && raw.displayName.trim()
+                ? raw.displayName.trim().slice(0, 100)
+                : existing.displayName,
+            branch:
+              typeof raw.branch === 'string' && raw.branch.trim()
+                ? raw.branch.trim().slice(0, 80)
+                : existing.branch,
+            department:
+              typeof raw.department === 'string' && raw.department.trim()
+                ? raw.department.trim().slice(0, 80)
+                : existing.department,
+            avatarUrl: typeof raw.avatarUrl === 'string' ? raw.avatarUrl : existing.avatarUrl,
+            googleEmail: typeof raw.googleEmail === 'string' ? raw.googleEmail : existing.googleEmail,
+            googleUid: typeof raw.googleUid === 'string' ? raw.googleUid : existing.googleUid,
+            preferences: isPlainObj(raw.preferences) ? (raw.preferences as AccountPreferences) : existing.preferences,
+            passwordHash:
+              typeof raw.passwordHash === 'string' && raw.passwordHash.includes(':')
+                ? raw.passwordHash
+                : existing.passwordHash,
+            updatedAt: new Date().toISOString(),
+          });
+          restoredAccounts += 1;
+        } else if (
+          !existing &&
+          ((typeof raw.passwordHash === 'string' && raw.passwordHash.includes(':')) ||
+            (typeof raw.googleUid === 'string' && raw.googleUid.trim()))
+        ) {
+          nextById.set(id, raw as unknown as AccountRecord);
+          restoredAccounts += 1;
+        } else if (existing) {
+          nextById.set(id, {
+            ...existing,
+            ...(raw as unknown as AccountRecord),
+            id: existing.id,
+            updatedAt: new Date().toISOString(),
+          });
+          restoredAccounts += 1;
+        }
+      }
+      accounts = Array.from(nextById.values());
+      saveAccounts();
+    }
+
+    const nextTx = isPlainObj(rawFinance.transactions)
+      ? (rawFinance.transactions as Record<string, Record<string, unknown>>)
+      : financeStore.transactions;
+    const nextCompanies = isPlainObj(rawFinance.corporateCompanies)
+      ? (rawFinance.corporateCompanies as Record<string, Record<string, unknown>>)
+      : financeStore.corporateCompanies;
+    const nextNotes = isPlainObj(rawFinance.dailyNotes)
+      ? (rawFinance.dailyNotes as Record<string, Record<string, unknown>>)
+      : financeStore.dailyNotes;
+    const nextDebts = isPlainObj(rawFinance.debts)
+      ? (rawFinance.debts as Record<string, Record<string, unknown>>)
+      : financeStore.debts;
+    const nextTrash = isPlainObj(rawFinance.trashItems)
+      ? (rawFinance.trashItems as Record<string, Record<string, unknown>>)
+      : financeStore.trashItems;
+
+    financeStore = {
+      transactions: { ...financeStore.transactions, ...nextTx },
+      corporateCompanies: { ...financeStore.corporateCompanies, ...nextCompanies },
+      dailyNotes: { ...financeStore.dailyNotes, ...nextNotes },
+      customDailyCategories: Array.from(
+        new Set([...financeStore.customDailyCategories, ...sanitizeStringList(rawFinance.customDailyCategories)])
+      ),
+      customKhususCategories: Array.from(
+        new Set([...financeStore.customKhususCategories, ...sanitizeStringList(rawFinance.customKhususCategories)])
+      ),
+      customSubAgens: Array.from(
+        new Set([...financeStore.customSubAgens, ...sanitizeStringList(rawFinance.customSubAgens)])
+      ),
+      debts: { ...financeStore.debts, ...nextDebts },
+      trashItems: { ...financeStore.trashItems, ...nextTrash },
+      updatedAt: Date.now(),
+    };
+    // Keep corporate shipment notes aligned with latest formatting rules
+    const corpDates = new Set<string>();
+    for (const tx of Object.values(financeStore.transactions)) {
+      if (
+        (isServerCorporateShipmentTx(tx) || isServerCodShipmentTx(tx)) &&
+        typeof tx.date === 'string' &&
+        /^\d{4}-\d{2}-\d{2}$/.test(tx.date)
+      ) {
+        corpDates.add(tx.date);
+      }
+    }
+    for (const d of corpDates) {
+      const existingNote = financeStore.dailyNotes[d] as Record<string, unknown> | undefined;
+      const cur = typeof existingNote?.content === 'string' ? existingNote.content : '';
+      const merged = mergeManualNoteWithCorporate(cur, d);
+      if (merged !== cur) {
+        financeStore.dailyNotes[d] = {
+          date: d,
+          content: merged,
+          updatedBy: String(existingNote?.updatedBy || 'system'),
+          updatedByName: String(existingNote?.updatedByName || 'Sistem Corporate'),
+          updatedTz: String(existingNote?.updatedTz || 'WITA'),
+          updatedTzId: String(existingNote?.updatedTzId || 'Asia/Makassar'),
+          updatedAtMs: Date.now(),
+        };
+      }
+    }
+    purgeExpiredTrashItems(false);
+    saveFinanceStore();
+
+    // Notify connected clients
+    broadcastLiveEvent('accounts:updated', {
+      kind: 'account',
+      pendingCount: countPendingAccounts() + countPendingMenuRequests(),
+      updatedAt: Date.now(),
+    });
+    broadcastLiveEvent('trash:updated', {
+      actorId: actor.id,
+      actorName: actor.displayName,
+      updatedAt: financeStore.updatedAt,
+    });
+    broadcastLiveEvent('data:restored', {
+      actorId: actor.id,
+      actorName: actor.displayName,
+      updatedAt: financeStore.updatedAt,
+    });
+
+    res.json({
+      ok: true,
+      restoredAccounts,
+      restoredTransactions: Object.keys(nextTx).length,
+      restoredDebts: Object.keys(nextDebts).length,
+    });
+  }
+);
+
 app.use(express.json({ limit: '64kb' }));
 
 // Health check
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true });
+});
+
+// Live location, server time & weather endpoint (Open-Meteo, no API key required)
+interface GeoLocationResult {
+  city: string;
+  region: string;
+  country: string;
+  lat: number;
+  lon: number;
+  timezone: string;
+  source: 'gps' | 'ip' | 'timezone' | 'default';
+}
+
+interface WeatherSnapshot {
+  tempC: number;
+  feelsLikeC: number;
+  humidity: number;
+  windKmh: number;
+  cloudCover: number;
+  precipitationMm: number;
+  weatherCode: number;
+  isDay: boolean;
+  fetchedAtMs: number;
+}
+
+const DEFAULT_BRANCH_GEO: GeoLocationResult = {
+  city: 'Kota Palu',
+  region: 'Sulawesi Tengah',
+  country: 'Indonesia',
+  lat: -0.8917,
+  lon: 119.8707,
+  timezone: 'Asia/Makassar',
+  source: 'default',
+};
+
+const TIMEZONE_CITY_FALLBACK = new Map<string, Omit<GeoLocationResult, 'source'>>([
+  ['Asia/Jakarta', { city: 'Jakarta', region: 'DKI Jakarta', country: 'Indonesia', lat: -6.2088, lon: 106.8456, timezone: 'Asia/Jakarta' }],
+  ['Asia/Pontianak', { city: 'Pontianak', region: 'Kalimantan Barat', country: 'Indonesia', lat: -0.0263, lon: 109.3425, timezone: 'Asia/Pontianak' }],
+  ['Asia/Makassar', { city: 'Kota Palu', region: 'Sulawesi Tengah', country: 'Indonesia', lat: -0.8917, lon: 119.8707, timezone: 'Asia/Makassar' }],
+  ['Asia/Jayapura', { city: 'Jayapura', region: 'Papua', country: 'Indonesia', lat: -2.5916, lon: 140.669, timezone: 'Asia/Jayapura' }],
+  ['Asia/Singapore', { city: 'Singapura', region: 'Singapore', country: 'Singapura', lat: 1.3521, lon: 103.8198, timezone: 'Asia/Singapore' }],
+  ['Asia/Kuala_Lumpur', { city: 'Kuala Lumpur', region: 'Kuala Lumpur', country: 'Malaysia', lat: 3.139, lon: 101.6869, timezone: 'Asia/Kuala_Lumpur' }],
+  ['Asia/Tokyo', { city: 'Tokyo', region: 'Tokyo', country: 'Jepang', lat: 35.6762, lon: 139.6503, timezone: 'Asia/Tokyo' }],
+]);
+
+const ipGeoCache = new Map<string, { data: GeoLocationResult; expiresAt: number }>();
+const weatherCache = new Map<string, { data: WeatherSnapshot; expiresAt: number }>();
+const reverseGeoCache = new Map<string, { city: string; region: string; country: string; expiresAt: number }>();
+
+function isValidTimeZone(tz: string): boolean {
+  if (!tz || tz.length > 64) return false;
+  try {
+    Intl.DateTimeFormat(undefined, { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeGeoText(raw: unknown, fallback = ''): string {
+  if (typeof raw !== 'string') return fallback;
+  const cleaned = raw.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 60);
+  return cleaned || fallback;
+}
+
+function extractPublicClientIp(req: Request): string {
+  const fwd = req.headers['x-forwarded-for'];
+  const raw = Array.isArray(fwd) ? fwd[0] : typeof fwd === 'string' ? fwd.split(',')[0] : req.ip || '';
+  const ip = raw.trim().replace(/^::ffff:/, '');
+  if (!ip) return '';
+  if (
+    ip === '127.0.0.1' ||
+    ip === '::1' ||
+    ip.startsWith('10.') ||
+    ip.startsWith('192.168.') ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(ip) ||
+    ip.startsWith('fc') ||
+    ip.startsWith('fd')
+  ) {
+    return '';
+  }
+  return ip;
+}
+
+async function resolveIpLocation(publicIp: string): Promise<GeoLocationResult | null> {
+  const cacheKey = publicIp || '__self__';
+  const cached = ipGeoCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+  try {
+    const endpoint = publicIp
+      ? `https://ipwho.is/${encodeURIComponent(publicIp)}`
+      : 'https://ipwho.is/';
+    const resp = await fetch(endpoint, { signal: AbortSignal.timeout(4000) });
+    if (!resp.ok) return null;
+    const json = (await resp.json()) as {
+      success?: boolean;
+      city?: string;
+      region?: string;
+      country?: string;
+      latitude?: number;
+      longitude?: number;
+      timezone?: { id?: string } | string;
+    };
+    if (json.success === false) return null;
+    const lat = Number(json.latitude);
+    const lon = Number(json.longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+      return null;
+    }
+    const rawTz = typeof json.timezone === 'string' ? json.timezone : json.timezone?.id || '';
+    const tz = isValidTimeZone(rawTz) ? rawTz : DEFAULT_BRANCH_GEO.timezone;
+    const data: GeoLocationResult = {
+      city: sanitizeGeoText(json.city, DEFAULT_BRANCH_GEO.city),
+      region: sanitizeGeoText(json.region, ''),
+      country: sanitizeGeoText(json.country, ''),
+      lat,
+      lon,
+      timezone: tz,
+      source: 'ip',
+    };
+    if (ipGeoCache.size >= 500) {
+      const firstKey = ipGeoCache.keys().next().value;
+      if (firstKey) ipGeoCache.delete(firstKey);
+    }
+    ipGeoCache.set(cacheKey, { data, expiresAt: Date.now() + 30 * 60 * 1000 });
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveReverseCity(
+  lat: number,
+  lon: number
+): Promise<{ city: string; region: string; country: string } | null> {
+  const key = `${lat.toFixed(2)},${lon.toFixed(2)}`;
+  const cached = reverseGeoCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) {
+    return { city: cached.city, region: cached.region, country: cached.country };
+  }
+  try {
+    const url = `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${encodeURIComponent(String(lat))}&longitude=${encodeURIComponent(String(lon))}&localityLanguage=id`;
+    const resp = await fetch(url, { signal: AbortSignal.timeout(4000) });
+    if (!resp.ok) return null;
+    const json = (await resp.json()) as {
+      city?: string;
+      locality?: string;
+      principalSubdivision?: string;
+      countryName?: string;
+    };
+    const city = sanitizeGeoText(json.city || json.locality, '');
+    if (!city) return null;
+    const data = {
+      city,
+      region: sanitizeGeoText(json.principalSubdivision, ''),
+      country: sanitizeGeoText(json.countryName, ''),
+    };
+    if (reverseGeoCache.size >= 300) {
+      const firstKey = reverseGeoCache.keys().next().value;
+      if (firstKey) reverseGeoCache.delete(firstKey);
+    }
+    reverseGeoCache.set(key, { ...data, expiresAt: Date.now() + 6 * 60 * 60 * 1000 });
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchOpenMeteoWeather(
+  lat: number,
+  lon: number
+): Promise<{ weather: WeatherSnapshot | null; apiTimezone?: string }> {
+  const cacheKey = `${lat.toFixed(1)},${lon.toFixed(1)}`;
+  const cached = weatherCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return { weather: cached.data };
+  }
+  try {
+    const url =
+      `https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(String(lat))}` +
+      `&longitude=${encodeURIComponent(String(lon))}` +
+      `&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,rain,showers,weather_code,cloud_cover,wind_speed_10m` +
+      `&timezone=auto`;
+    const resp = await fetch(url, { signal: AbortSignal.timeout(4500) });
+    if (!resp.ok) return { weather: null };
+    const json = (await resp.json()) as {
+      timezone?: string;
+      current?: {
+        temperature_2m?: number;
+        relative_humidity_2m?: number;
+        apparent_temperature?: number;
+        is_day?: number;
+        precipitation?: number;
+        rain?: number;
+        showers?: number;
+        weather_code?: number;
+        cloud_cover?: number;
+        wind_speed_10m?: number;
+      };
+    };
+    const cur = json.current;
+    if (!cur || !Number.isFinite(Number(cur.temperature_2m))) {
+      return { weather: null };
+    }
+    const precip =
+      (Number(cur.precipitation) || 0) + (Number(cur.rain) || 0) + (Number(cur.showers) || 0);
+    const snapshot: WeatherSnapshot = {
+      tempC: Math.round(Number(cur.temperature_2m)),
+      feelsLikeC: Math.round(Number(cur.apparent_temperature ?? cur.temperature_2m)),
+      humidity: Math.round(Number(cur.relative_humidity_2m ?? 0)),
+      windKmh: Math.round(Number(cur.wind_speed_10m ?? 0)),
+      cloudCover: Math.round(Number(cur.cloud_cover ?? 0)),
+      precipitationMm: Math.round(precip * 10) / 10,
+      weatherCode: Math.round(Number(cur.weather_code ?? 0)),
+      isDay: Number(cur.is_day ?? 1) === 1,
+      fetchedAtMs: Date.now(),
+    };
+    if (weatherCache.size >= 300) {
+      const firstKey = weatherCache.keys().next().value;
+      if (firstKey) weatherCache.delete(firstKey);
+    }
+    weatherCache.set(cacheKey, { data: snapshot, expiresAt: Date.now() + 10 * 60 * 1000 });
+    return {
+      weather: snapshot,
+      apiTimezone: json.timezone && isValidTimeZone(json.timezone) ? json.timezone : undefined,
+    };
+  } catch {
+    return { weather: null };
+  }
+}
+
+app.get('/api/weather', async (req, res) => {
+  try {
+    const rawLat = req.query.lat !== undefined ? Number(req.query.lat) : NaN;
+    const rawLon = req.query.lon !== undefined ? Number(req.query.lon) : NaN;
+    const rawTz = typeof req.query.tz === 'string' ? req.query.tz.trim() : '';
+    const clientTz = isValidTimeZone(rawTz) ? rawTz : '';
+
+    let location: GeoLocationResult | null = null;
+
+    if (
+      Number.isFinite(rawLat) &&
+      Number.isFinite(rawLon) &&
+      rawLat >= -90 &&
+      rawLat <= 90 &&
+      rawLon >= -180 &&
+      rawLon <= 180
+    ) {
+      const rev = await resolveReverseCity(rawLat, rawLon);
+      location = {
+        city: rev?.city || 'Lokasi Anda',
+        region: rev?.region || '',
+        country: rev?.country || '',
+        lat: rawLat,
+        lon: rawLon,
+        timezone: clientTz || DEFAULT_BRANCH_GEO.timezone,
+        source: 'gps',
+      };
+    } else {
+      const publicIp = extractPublicClientIp(req);
+      const ipGeo = await resolveIpLocation(publicIp);
+      if (ipGeo) {
+        location = ipGeo;
+      } else if (clientTz) {
+        const mapped = TIMEZONE_CITY_FALLBACK.get(clientTz);
+        if (mapped) {
+          location = { ...mapped, source: 'timezone' };
+        } else {
+          location = { ...DEFAULT_BRANCH_GEO, timezone: clientTz, source: 'timezone' };
+        }
+      } else {
+        location = DEFAULT_BRANCH_GEO;
+      }
+    }
+
+    const { weather, apiTimezone } = await fetchOpenMeteoWeather(location.lat, location.lon);
+    if (location.source === 'gps' && apiTimezone) {
+      location = { ...location, timezone: apiTimezone };
+    }
+
+    res.json({
+      ok: true,
+      serverTimeMs: Date.now(),
+      location,
+      weather,
+    });
+  } catch {
+    res.json({
+      ok: true,
+      serverTimeMs: Date.now(),
+      location: DEFAULT_BRANCH_GEO,
+      weather: null,
+    });
+  }
 });
 
 // Auth endpoints
@@ -878,7 +1598,7 @@ app.post('/api/auth/heartbeat', checkCsrf, (req, res) => {
   if (!active || active.expired) {
     clearSessionCookie(req, res);
     res.status(401).json({
-      error: 'Sesi Anda telah berakhir karena lebih dari 3 jam tidak aktif. Silakan login kembali.',
+      error: 'Sesi Anda telah berakhir karena lebih dari 6 jam tidak aktif. Silakan login kembali.',
       expired: true,
     });
     return;
@@ -909,6 +1629,507 @@ app.post('/api/auth/logout', checkCsrf, (req, res) => {
   }
   clearSessionCookie(req, res);
   res.json({ ok: true });
+});
+
+// ---------- SMTP OTP Verification & Account Management ----------
+interface OtpEntry {
+  codeHash: string;
+  email: string;
+  purpose: 'change_password' | 'reset_password';
+  expiresAt: number;
+  lastSentAt: number;
+  attempts: number;
+}
+
+const otpStore = new Map<string, OtpEntry>();
+const OTP_TTL_MS = 10 * 60 * 1000;
+const OTP_COOLDOWN_MS = 60 * 1000;
+const OTP_MAX_ATTEMPTS = 5;
+
+function isSmtpConfigured(): boolean {
+  return Boolean(
+    (process.env.SMTP_HOST || '').trim() &&
+      (process.env.SMTP_USER || '').trim() &&
+      (process.env.SMTP_PASS || '').trim()
+  );
+}
+
+function createSmtpTransport() {
+  const host = (process.env.SMTP_HOST || '').trim();
+  const port = Number((process.env.SMTP_PORT || '587').trim()) || 587;
+  const user = (process.env.SMTP_USER || '').trim();
+  const pass = (process.env.SMTP_PASS || '').trim();
+  return nodemailer.createTransport({
+    host,
+    port,
+    secure: port === 465,
+    auth: { user, pass },
+  });
+}
+
+async function sendOtpEmail(toEmail: string, displayName: string, code: string, purpose: 'change_password' | 'reset_password'): Promise<void> {
+  const from = (process.env.SMTP_FROM || process.env.SMTP_USER || '').trim();
+  const subject =
+    purpose === 'reset_password'
+      ? 'Kode Verifikasi Lupa Password — TIKI FinanceHub PLW'
+      : 'Kode Verifikasi Ganti Password — TIKI FinanceHub PLW';
+  const heading = purpose === 'reset_password' ? 'Pemulihan Kata Sandi Akun' : 'Konfirmasi Penggantian Kata Sandi';
+  const text = [
+    `Halo ${displayName},`,
+    '',
+    `${heading} pada aplikasi TIKI FinanceHub — PT. TIKI IRHANA BERKAH (Agen Utama Kota Palu).`,
+    `Kode verifikasi Anda: ${code}`,
+    '',
+    'Kode ini berlaku selama 10 menit dan hanya boleh digunakan satu kali.',
+    'Jika Anda tidak meminta tindakan ini, abaikan email ini dan segera hubungi Direktur/Admin.',
+  ].join('\n');
+
+  const transport = createSmtpTransport();
+  await transport.sendMail({
+    from,
+    to: toEmail,
+    subject,
+    text,
+  });
+}
+
+function issueOtp(accountId: string, email: string, purpose: 'change_password' | 'reset_password'): { ok: boolean; code?: string; retryAfterSec?: number } {
+  const key = `${accountId}:${purpose}`;
+  const existing = otpStore.get(key);
+  const now = Date.now();
+  if (existing && now - existing.lastSentAt < OTP_COOLDOWN_MS) {
+    return {
+      ok: false,
+      retryAfterSec: Math.ceil((OTP_COOLDOWN_MS - (now - existing.lastSentAt)) / 1000),
+    };
+  }
+  const code = String(crypto.randomInt(100000, 1000000));
+  otpStore.set(key, {
+    codeHash: hashToken(`${accountId}:${purpose}:${code}`),
+    email: email.toLowerCase(),
+    purpose,
+    expiresAt: now + OTP_TTL_MS,
+    lastSentAt: now,
+    attempts: 0,
+  });
+  return { ok: true, code };
+}
+
+function consumeOtp(accountId: string, purpose: 'change_password' | 'reset_password', codeInput: string): { ok: boolean; error?: string } {
+  const key = `${accountId}:${purpose}`;
+  const entry = otpStore.get(key);
+  if (!entry) {
+    return { ok: false, error: 'Kode verifikasi tidak ditemukan. Silakan kirim ulang kode ke Gmail.' };
+  }
+  if (Date.now() > entry.expiresAt) {
+    otpStore.delete(key);
+    return { ok: false, error: 'Kode verifikasi sudah kedaluwarsa (10 menit). Silakan kirim ulang kode.' };
+  }
+  if (entry.attempts >= OTP_MAX_ATTEMPTS) {
+    otpStore.delete(key);
+    return { ok: false, error: 'Terlalu banyak percobaan kode salah. Silakan kirim ulang kode baru.' };
+  }
+  const cleanCode = codeInput.replace(/\D/g, '').slice(0, 6);
+  const candidateHash = hashToken(`${accountId}:${purpose}:${cleanCode}`);
+  const match =
+    candidateHash.length === entry.codeHash.length &&
+    crypto.timingSafeEqual(Buffer.from(candidateHash, 'hex'), Buffer.from(entry.codeHash, 'hex'));
+  if (!match) {
+    entry.attempts += 1;
+    otpStore.set(key, entry);
+    return { ok: false, error: `Kode verifikasi tidak cocok. Sisa percobaan: ${Math.max(0, OTP_MAX_ATTEMPTS - entry.attempts)}.` };
+  }
+  otpStore.delete(key);
+  return { ok: true };
+}
+
+function maskEmail(email: string): string {
+  const [local, domain] = email.split('@');
+  if (!local || !domain) return '***';
+  const visible = local.slice(0, Math.min(2, local.length));
+  return `${visible}***@${domain}`;
+}
+
+app.get('/api/auth/capabilities', (_req, res) => {
+  res.json({
+    smtpConfigured: isSmtpConfigured(),
+    googleAuthAvailable: Boolean(firebaseApiKey),
+    sessionIdleHours: Math.round(SESSION_IDLE_MS / (60 * 60 * 1000)),
+  });
+});
+
+app.patch('/api/auth/profile', checkCsrf, (req, res) => {
+  const active = getActiveSession(req);
+  if (!active || active.expired) {
+    clearSessionCookie(req, res);
+    res.status(401).json({ error: 'Sesi Anda telah berakhir. Silakan login kembali.', expired: true });
+    return;
+  }
+  const b = (req.body || {}) as {
+    displayName?: unknown;
+    branch?: unknown;
+    department?: unknown;
+    preferences?: unknown;
+  };
+  const acc = active.account;
+  if (typeof b.displayName === 'string') {
+    const clean = b.displayName.trim().slice(0, 100);
+    if (clean.length < 2) {
+      res.status(400).json({ error: 'Nama tampilan minimal 2 karakter.' });
+      return;
+    }
+    acc.displayName = clean;
+  }
+  if (typeof b.branch === 'string') {
+    const clean = b.branch.trim().slice(0, 80);
+    if (clean.length >= 2) acc.branch = clean;
+  }
+  if (typeof b.department === 'string') {
+    const clean = b.department.trim().slice(0, 80);
+    if (clean.length >= 2) acc.department = clean;
+  }
+  if (b.preferences && typeof b.preferences === 'object') {
+    const p = b.preferences as Record<string, unknown>;
+    const validMethods = new Set(['Transfer Bank', 'Tunai / Kas', 'QRIS', 'Giro / Cek', 'Tempo Korporat']);
+    const nextPrefs: AccountPreferences = { ...(acc.preferences || {}) };
+    if (typeof p.defaultPaymentMethod === 'string' && validMethods.has(p.defaultPaymentMethod)) {
+      nextPrefs.defaultPaymentMethod = p.defaultPaymentMethod as AccountPreferences['defaultPaymentMethod'];
+    }
+    if (typeof p.autoSyncCorporateNotes === 'boolean') {
+      nextPrefs.autoSyncCorporateNotes = p.autoSyncCorporateNotes;
+    }
+    if (typeof p.weatherThemeEnabled === 'boolean') {
+      nextPrefs.weatherThemeEnabled = p.weatherThemeEnabled;
+    }
+    acc.preferences = nextPrefs;
+  }
+  acc.updatedAt = nowIso();
+  saveAccounts();
+  broadcastAvatarUpdated(acc);
+  broadcastAccountsUpdated('account', acc.id);
+  res.json({ ok: true, user: toPublicAccount(acc) });
+});
+
+app.post('/api/auth/username', checkCsrf, (req, res) => {
+  const active = getActiveSession(req);
+  if (!active || active.expired) {
+    clearSessionCookie(req, res);
+    res.status(401).json({ error: 'Sesi Anda telah berakhir. Silakan login kembali.', expired: true });
+    return;
+  }
+  const b = (req.body || {}) as { newUsername?: unknown; currentPassword?: unknown };
+  const rawNew = typeof b.newUsername === 'string' ? b.newUsername : '';
+  const currentPassword = typeof b.currentPassword === 'string' ? b.currentPassword : '';
+  if (!currentPassword || !verifyPassword(currentPassword, active.account.passwordHash)) {
+    res.status(401).json({ error: 'Password saat ini tidak sesuai.' });
+    return;
+  }
+  const uCheck = validateUsername(rawNew);
+  if (!uCheck.ok) {
+    res.status(400).json({ error: uCheck.error });
+    return;
+  }
+  if (uCheck.value === active.account.username) {
+    res.json({ ok: true, user: toPublicAccount(active.account) });
+    return;
+  }
+  const clash = accounts.find((a) => a.id !== active.account.id && a.username === uCheck.value);
+  if (clash) {
+    res.status(409).json({ error: `Username "${uCheck.value}" sudah digunakan akun lain.` });
+    return;
+  }
+  active.account.username = uCheck.value;
+  active.account.updatedAt = nowIso();
+  for (const sess of Object.values(sessions)) {
+    if (sess.accountId === active.account.id) {
+      sess.username = uCheck.value;
+    }
+  }
+  saveAccounts();
+  saveSessions();
+  broadcastAvatarUpdated(active.account);
+  broadcastAccountsUpdated('account', active.account.id);
+  res.json({ ok: true, user: toPublicAccount(active.account) });
+});
+
+app.post('/api/auth/email/link-google', checkCsrf, async (req, res) => {
+  const active = getActiveSession(req);
+  if (!active || active.expired) {
+    clearSessionCookie(req, res);
+    res.status(401).json({ error: 'Sesi Anda telah berakhir. Silakan login kembali.', expired: true });
+    return;
+  }
+  const idToken = typeof (req.body || {}).idToken === 'string' ? (req.body as { idToken: string }).idToken : '';
+  const googleUser = await verifyFirebaseIdToken(idToken);
+  if (!googleUser || !googleUser.emailVerified) {
+    res.status(401).json({ error: 'Verifikasi akun Google gagal atau email belum terverifikasi.' });
+    return;
+  }
+  const clash = accounts.find(
+    (a) =>
+      a.id !== active.account.id &&
+      (a.googleUid === googleUser.localId ||
+        (a.googleEmail && a.googleEmail.toLowerCase() === googleUser.email.toLowerCase()))
+  );
+  if (clash) {
+    res.status(409).json({ error: 'Akun Google ini sudah terhubung dengan akun pengguna lain.' });
+    return;
+  }
+  active.account.googleUid = googleUser.localId;
+  active.account.googleEmail = googleUser.email.slice(0, 160);
+  if (googleUser.photoUrl && /^https:\/\//.test(googleUser.photoUrl) && googleUser.photoUrl.length <= 500) {
+    active.account.googleAvatarUrl = googleUser.photoUrl;
+  }
+  active.account.updatedAt = nowIso();
+  saveAccounts();
+  broadcastAvatarUpdated(active.account);
+  res.json({ ok: true, user: toPublicAccount(active.account) });
+});
+
+app.post('/api/auth/email/send-verification', checkCsrf, async (req, res) => {
+  const active = getActiveSession(req);
+  if (!active || active.expired) {
+    clearSessionCookie(req, res);
+    res.status(401).json({ error: 'Sesi Anda telah berakhir. Silakan login kembali.', expired: true });
+    return;
+  }
+  const email = (active.account.googleEmail || '').trim();
+  if (!email) {
+    res.status(400).json({ error: 'Akun Anda belum memiliki alamat Gmail terhubung. Hubungkan Gmail terlebih dahulu.' });
+    return;
+  }
+  if (!isSmtpConfigured()) {
+    res.status(503).json({
+      smtpConfigured: false,
+      error: 'Pengiriman email OTP otomatis belum dikonfigurasi pada server (variabel SMTP_HOST, SMTP_USER, SMTP_PASS belum diisi). Gunakan opsi Verifikasi Akun Google di bawah.',
+    });
+    return;
+  }
+  const issued = issueOtp(active.account.id, email, 'change_password');
+  if (!issued.ok || !issued.code) {
+    res.status(429).json({ error: `Tunggu ${issued.retryAfterSec} detik sebelum mengirim ulang kode verifikasi.` });
+    return;
+  }
+  try {
+    await sendOtpEmail(email, active.account.displayName, issued.code, 'change_password');
+    res.json({ ok: true, maskedEmail: maskEmail(email), expiresInMinutes: 10 });
+  } catch (err) {
+    console.error('[smtp] send change_password OTP failed:', err);
+    res.status(502).json({ error: 'Gagal mengirim email verifikasi melalui SMTP. Periksa konfigurasi SMTP server atau gunakan Verifikasi Akun Google.' });
+  }
+});
+
+app.post('/api/auth/password/change', checkCsrf, async (req, res) => {
+  const active = getActiveSession(req);
+  if (!active || active.expired) {
+    clearSessionCookie(req, res);
+    res.status(401).json({ error: 'Sesi Anda telah berakhir. Silakan login kembali.', expired: true });
+    return;
+  }
+  const b = (req.body || {}) as {
+    newPassword?: unknown;
+    currentPassword?: unknown;
+    otpCode?: unknown;
+    googleIdToken?: unknown;
+  };
+  const newPassword = typeof b.newPassword === 'string' ? b.newPassword : '';
+  if (newPassword.length < 6 || newPassword.length > 100) {
+    res.status(400).json({ error: 'Password baru minimal 6 karakter dan maksimal 100 karakter.' });
+    return;
+  }
+
+  let verified = false;
+  if (typeof b.googleIdToken === 'string' && b.googleIdToken.trim()) {
+    const gu = await verifyFirebaseIdToken(b.googleIdToken.trim());
+    if (!gu || !gu.emailVerified) {
+      res.status(401).json({ error: 'Verifikasi akun Google gagal.' });
+      return;
+    }
+    const matchesUid = active.account.googleUid && active.account.googleUid === gu.localId;
+    const matchesEmail =
+      active.account.googleEmail && active.account.googleEmail.toLowerCase() === gu.email.toLowerCase();
+    if (!matchesUid && !matchesEmail) {
+      res.status(403).json({ error: 'Akun Google yang dipilih tidak cocok dengan Gmail akun ini.' });
+      return;
+    }
+    verified = true;
+  } else if (typeof b.otpCode === 'string' && b.otpCode.trim()) {
+    const check = consumeOtp(active.account.id, 'change_password', b.otpCode.trim());
+    if (!check.ok) {
+      res.status(400).json({ error: check.error });
+      return;
+    }
+    verified = true;
+  } else if (typeof b.currentPassword === 'string' && b.currentPassword) {
+    if (!verifyPassword(b.currentPassword, active.account.passwordHash)) {
+      res.status(401).json({ error: 'Password saat ini salah.' });
+      return;
+    }
+    verified = true;
+  }
+
+  if (!verified) {
+    res.status(400).json({
+      error: 'Masukkan password saat ini, kode OTP Gmail, atau lakukan verifikasi Akun Google.',
+    });
+    return;
+  }
+
+  active.account.passwordHash = hashPassword(newPassword);
+  active.account.updatedAt = nowIso();
+  saveAccounts();
+
+  // Revoke all other sessions for this account while preserving the active one
+  const currentTokenHash = active.session.tokenHash;
+  let removedOthers = false;
+  for (const [tokenHash, sess] of Object.entries(sessions)) {
+    if (sess.accountId === active.account.id && tokenHash !== currentTokenHash) {
+      delete sessions[tokenHash];
+      removedOthers = true;
+    }
+  }
+  if (removedOthers) saveSessions();
+
+  res.json({ ok: true, message: 'Password berhasil diperbarui.' });
+});
+
+app.post('/api/auth/forgot-password/request', checkCsrf, async (req, res) => {
+  const b = (req.body || {}) as { identifier?: unknown };
+  const identifier = typeof b.identifier === 'string' ? b.identifier.trim().toLowerCase() : '';
+  if (!identifier || identifier.length < 3) {
+    res.status(400).json({ error: 'Masukkan username atau alamat Gmail yang terdaftar.' });
+    return;
+  }
+
+  if (!isSmtpConfigured()) {
+    res.status(503).json({
+      smtpConfigured: false,
+      error: 'Pengiriman email OTP reset otomatis belum aktif di server (SMTP belum dikonfigurasi). Silakan gunakan tombol "Verifikasi dengan Akun Google" untuk mengatur ulang password.',
+    });
+    return;
+  }
+
+  // Generic response to prevent account enumeration
+  const genericResponse = {
+    ok: true,
+    smtpConfigured: true,
+    message: 'Jika akun dan alamat Gmail terdaftar ditemukan, kode verifikasi 6 digit telah dikirim ke Gmail Anda.',
+  };
+
+  const account = accounts.find(
+    (a) =>
+      a.username === identifier ||
+      (a.googleEmail && a.googleEmail.toLowerCase() === identifier)
+  );
+  if (!account || !account.googleEmail) {
+    res.json(genericResponse);
+    return;
+  }
+
+  const issued = issueOtp(account.id, account.googleEmail, 'reset_password');
+  if (!issued.ok || !issued.code) {
+    res.status(429).json({
+      error: `Tunggu ${issued.retryAfterSec} detik sebelum meminta kode verifikasi baru.`,
+    });
+    return;
+  }
+
+  try {
+    await sendOtpEmail(account.googleEmail, account.displayName, issued.code, 'reset_password');
+  } catch (err) {
+    console.error('[smtp] send reset_password OTP failed:', err);
+    res.status(502).json({
+      error: 'Gagal mengirim email reset password melalui SMTP. Silakan gunakan opsi Verifikasi dengan Akun Google.',
+    });
+    return;
+  }
+
+  res.json(genericResponse);
+});
+
+app.post('/api/auth/forgot-password/confirm', checkCsrf, (req, res) => {
+  const b = (req.body || {}) as { identifier?: unknown; code?: unknown; newPassword?: unknown };
+  const identifier = typeof b.identifier === 'string' ? b.identifier.trim().toLowerCase() : '';
+  const code = typeof b.code === 'string' ? b.code.trim() : '';
+  const newPassword = typeof b.newPassword === 'string' ? b.newPassword : '';
+
+  if (!identifier || !code) {
+    res.status(400).json({ error: 'Username/Gmail dan kode verifikasi wajib diisi.' });
+    return;
+  }
+  if (newPassword.length < 6 || newPassword.length > 100) {
+    res.status(400).json({ error: 'Password baru minimal 6 karakter dan maksimal 100 karakter.' });
+    return;
+  }
+
+  const account = accounts.find(
+    (a) =>
+      a.username === identifier ||
+      (a.googleEmail && a.googleEmail.toLowerCase() === identifier)
+  );
+  if (!account) {
+    res.status(400).json({ error: 'Kode verifikasi tidak valid atau sudah kedaluwarsa.' });
+    return;
+  }
+
+  const check = consumeOtp(account.id, 'reset_password', code);
+  if (!check.ok) {
+    res.status(400).json({ error: check.error });
+    return;
+  }
+
+  account.passwordHash = hashPassword(newPassword);
+  account.updatedAt = nowIso();
+  saveAccounts();
+  revokeSessionsForAccount(account.id);
+  closeStreamsForAccount(account.id, 'Password telah direset. Silakan login kembali.');
+
+  res.json({ ok: true, username: account.username, message: 'Password berhasil direset. Silakan masuk dengan password baru Anda.' });
+});
+
+app.post('/api/auth/forgot-password/google-reset', checkCsrf, async (req, res) => {
+  const b = (req.body || {}) as { idToken?: unknown; newPassword?: unknown };
+  const idToken = typeof b.idToken === 'string' ? b.idToken.trim() : '';
+  const newPassword = typeof b.newPassword === 'string' ? b.newPassword : '';
+
+  if (!idToken) {
+    res.status(400).json({ error: 'Token verifikasi Google wajib disertakan.' });
+    return;
+  }
+  if (newPassword.length < 6 || newPassword.length > 100) {
+    res.status(400).json({ error: 'Password baru minimal 6 karakter dan maksimal 100 karakter.' });
+    return;
+  }
+
+  const googleUser = await verifyFirebaseIdToken(idToken);
+  if (!googleUser || !googleUser.emailVerified) {
+    res.status(401).json({ error: 'Verifikasi akun Google gagal atau email belum terverifikasi.' });
+    return;
+  }
+
+  const account = accounts.find(
+    (a) =>
+      a.googleUid === googleUser.localId ||
+      (a.googleEmail && a.googleEmail.toLowerCase() === googleUser.email.toLowerCase())
+  );
+  if (!account) {
+    res.status(404).json({
+      error: `Akun Gmail "${googleUser.email}" belum terhubung dengan akun TIKI FinanceHub mana pun.`,
+    });
+    return;
+  }
+
+  account.passwordHash = hashPassword(newPassword);
+  account.updatedAt = nowIso();
+  saveAccounts();
+  revokeSessionsForAccount(account.id);
+  closeStreamsForAccount(account.id, 'Password telah direset. Silakan login kembali.');
+
+  res.json({
+    ok: true,
+    username: account.username,
+    message: `Password untuk akun @${account.username} berhasil direset. Silakan login kembali.`,
+  });
 });
 
 // Check registration status for a verified Google account
@@ -998,7 +2219,7 @@ app.post('/api/accounts/register', checkCsrf, async (req, res) => {
       googleUser.photoUrl && googleUser.photoUrl.length <= 500 && /^https:\/\//.test(googleUser.photoUrl)
         ? googleUser.photoUrl
         : undefined,
-    branch: 'Cabang Utama Kota Palu',
+    branch: 'Agen Utama Kota Palu',
     department: 'Operasional Cabang',
     createdAt: ts,
     updatedAt: ts,
@@ -1362,7 +2583,7 @@ app.post('/api/data/transactions', checkCsrf, (req, res) => {
     category: String(b.category || 'Lain-lain').trim().slice(0, 80) || 'Lain-lain',
     description: String(b.description || '').trim().slice(0, 240),
     amount,
-    branch: String(b.branch || 'Cabang Utama Kota Palu').trim().slice(0, 80),
+    branch: String(b.branch || 'Agen Utama Kota Palu').trim().slice(0, 80),
     paymentMethod: String(b.paymentMethod || 'Tunai / Kas').slice(0, 40),
     status,
     notes: String(b.notes || '').trim().slice(0, 400),
@@ -1393,6 +2614,9 @@ app.post('/api/data/transactions', checkCsrf, (req, res) => {
     },
     { requireKhusus: id.startsWith('monthly_dir_') }
   );
+  if (isServerCorporateShipmentTx(doc) || isServerCodShipmentTx(doc)) {
+    syncCorporateToDailyNote(dateStr, user, tzMeta, true);
+  }
   res.status(201).json({ ok: true, id, transaction: doc });
 });
 
@@ -1458,6 +2682,8 @@ app.patch('/api/data/transactions/:id', checkCsrf, (req, res) => {
   for (const key of ['weightKg', 'pcs', 'grossCost', 'surcharge', 'packing', 'insurance', 'disc5', 'disc10'] as const) {
     if (typeof b[key] === 'number' && Number.isFinite(b[key])) updated[key] = Math.max(0, b[key]);
   }
+  const wasCorporate = isServerCorporateShipmentTx(existing) || isServerCodShipmentTx(existing);
+  const oldDate = String(existing.date || '');
   financeStore.transactions[id] = updated;
   saveFinanceStore();
   broadcastLiveEvent(
@@ -1470,6 +2696,13 @@ app.patch('/api/data/transactions/:id', checkCsrf, (req, res) => {
     },
     { requireKhusus: id.startsWith('monthly_dir_') }
   );
+  const isNowCorporate = isServerCorporateShipmentTx(updated) || isServerCodShipmentTx(updated);
+  if (wasCorporate || isNowCorporate) {
+    if (oldDate && oldDate !== dateStr) {
+      syncCorporateToDailyNote(oldDate, user, tzMeta, true);
+    }
+    syncCorporateToDailyNote(dateStr, user, tzMeta, true);
+  }
   res.json({ ok: true, transaction: updated });
 });
 
@@ -1485,13 +2718,17 @@ app.post('/api/data/transactions/:id/status', checkCsrf, (req, res) => {
     res.status(404).json({ error: 'Transaksi tidak ditemukan.' });
     return;
   }
-  const status = (req.body || {}).status;
+  const body = (req.body || {}) as Record<string, unknown>;
+  const status = body.status;
   if (status !== 'tercatat' && status !== 'terverifikasi' && status !== 'pending') {
     res.status(400).json({ error: 'Status tidak valid.' });
     return;
   }
   const tzMeta = getRequestTzMeta(req);
   existing.status = status;
+  if (typeof body.paymentMethod === 'string' && body.paymentMethod.trim()) {
+    existing.paymentMethod = body.paymentMethod.trim().slice(0, 40);
+  }
   existing.updatedBy = user.googleUid || user.id;
   existing.updatedByName = user.displayName;
   existing.updatedTz = tzMeta.updatedTz;
@@ -1530,6 +2767,47 @@ app.delete('/api/data/transactions/:id', checkCsrf, (req, res) => {
     res.status(403).json({ error: 'Tidak memiliki izin untuk menghapus transaksi ini.' });
     return;
   }
+  const wasCorporate = isServerCorporateShipmentTx(existing);
+  const wasCod = isServerCodShipmentTx(existing);
+  const oldDate = String(existing.date || '');
+  const tzMeta = getRequestTzMeta(req);
+  const nowMs = Date.now();
+  const sourceMenu = wasCorporate
+    ? 'corporate'
+    : wasCod
+      ? 'cod'
+      : id.startsWith('monthly_dir_')
+        ? 'khusus'
+        : 'daily';
+  const sourceLabel = wasCorporate
+    ? 'Pengiriman Corporate'
+    : wasCod
+      ? 'Pengiriman COD'
+      : id.startsWith('monthly_dir_')
+        ? 'Keuangan Khusus'
+        : 'Laporan Harian';
+  const trashId = `trash_${nowMs.toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+  financeStore.trashItems[trashId] = {
+    id: trashId,
+    entityType: 'transaction',
+    sourceMenu,
+    sourceLabel,
+    entityId: id,
+    dateISO: oldDate,
+    title: String(existing.description || existing.category || 'Transaksi'),
+    category: String(existing.category || ''),
+    amount: Math.max(0, Math.round(Number(existing.amount || 0))),
+    txType: existing.type === 'pemasukan' ? 'pemasukan' : 'pengeluaran',
+    paymentMethod: String(existing.paymentMethod || ''),
+    notes: String(existing.notes || ''),
+    resi: typeof existing.resi === 'string' ? existing.resi : undefined,
+    snapshot: { ...existing },
+    deletedBy: user.id,
+    deletedByName: user.displayName,
+    deletedAtMs: nowMs,
+    deletedTz: tzMeta.updatedTz,
+    deletedTzId: tzMeta.updatedTzId,
+  };
   delete financeStore.transactions[id];
   saveFinanceStore();
   broadcastLiveEvent(
@@ -1543,7 +2821,20 @@ app.delete('/api/data/transactions/:id', checkCsrf, (req, res) => {
     },
     { requireKhusus: id.startsWith('monthly_dir_') }
   );
-  res.json({ ok: true });
+  broadcastLiveEvent(
+    'trash:updated',
+    {
+      trashId,
+      actorId: user.id,
+      actorName: user.displayName,
+      updatedAt: financeStore.updatedAt,
+    },
+    { requireKhusus: id.startsWith('monthly_dir_') }
+  );
+  if ((wasCorporate || wasCod) && oldDate) {
+    syncCorporateToDailyNote(oldDate, user, tzMeta, true);
+  }
+  res.json({ ok: true, trashId });
 });
 
 app.post('/api/data/corporate-companies', checkCsrf, (req, res) => {
@@ -1637,7 +2928,8 @@ app.put('/api/data/daily-notes/:date', checkCsrf, (req, res) => {
     res.status(400).json({ error: 'Tanggal tidak valid.' });
     return;
   }
-  const content = String((req.body || {}).content || '').slice(0, 5000);
+  const rawContent = String((req.body || {}).content || '').slice(0, 5000);
+  const content = mergeManualNoteWithCorporate(rawContent, dateISO);
   const tzMeta = getRequestTzMeta(req);
   const note = {
     date: dateISO,
@@ -1804,7 +3096,7 @@ app.post('/api/data/debts', checkCsrf, (req, res) => {
     category: 'Pinjaman / Utang',
     description: `Pinjaman dari ${lenderName}`,
     amount,
-    branch: 'Cabang Utama Kota Palu',
+    branch: 'Agen Utama Kota Palu',
     paymentMethod,
     status: user.role === 'direktur' || user.role === 'admin' ? 'terverifikasi' : 'tercatat',
     notes,
@@ -2003,7 +3295,7 @@ app.post('/api/data/debts/:id/payments', checkCsrf, (req, res) => {
     category: 'Pembayaran Utang',
     description,
     amount: payAmount,
-    branch: 'Cabang Utama Kota Palu',
+    branch: 'Agen Utama Kota Palu',
     paymentMethod,
     status: user.role === 'direktur' || user.role === 'admin' ? 'terverifikasi' : 'tercatat',
     notes: payNotes || String(existing.notes || ''),
@@ -2217,7 +3509,7 @@ app.post('/api/data/debts/:id/status', checkCsrf, (req, res) => {
       category: 'Pembayaran Utang',
       description: `Pelunasan utang ke ${String(existing.lenderName || '')}`,
       amount: remaining,
-      branch: 'Cabang Utama Kota Palu',
+      branch: 'Agen Utama Kota Palu',
       paymentMethod,
       status: user.role === 'direktur' || user.role === 'admin' ? 'terverifikasi' : 'tercatat',
       notes: String(existing.notes || ''),
@@ -2350,12 +3642,38 @@ app.delete('/api/data/debts/:id', checkCsrf, (req, res) => {
     if (txId) txIdsToDelete.add(txId);
   }
   const deletedTxIds: string[] = [];
+  const relatedSnapshots: Record<string, unknown>[] = [];
   for (const txId of txIdsToDelete) {
     if (financeStore.transactions[txId]) {
+      relatedSnapshots.push({ ...financeStore.transactions[txId] });
       delete financeStore.transactions[txId];
       deletedTxIds.push(txId);
     }
   }
+  const tzMeta = getRequestTzMeta(req);
+  const nowMs = Date.now();
+  const trashId = `trash_${nowMs.toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+  financeStore.trashItems[trashId] = {
+    id: trashId,
+    entityType: 'debt',
+    sourceMenu: 'utang',
+    sourceLabel: scope === 'khusus' ? 'Utang Keuangan Khusus' : 'Utang Harian',
+    entityId: debtId,
+    dateISO: String(existing.borrowDate || ''),
+    title: String(existing.lenderName || 'Pinjaman / Utang'),
+    category: scope === 'khusus' ? 'Utang Khusus' : 'Utang Harian',
+    amount: Math.max(0, Math.round(Number(existing.amount || 0))),
+    txType: 'pemasukan',
+    paymentMethod: String(existing.paymentMethod || ''),
+    notes: String(existing.notes || ''),
+    snapshot: { ...existing },
+    relatedSnapshots,
+    deletedBy: user.id,
+    deletedByName: user.displayName,
+    deletedAtMs: nowMs,
+    deletedTz: tzMeta.updatedTz,
+    deletedTzId: tzMeta.updatedTzId,
+  };
   delete financeStore.debts[debtId];
   saveFinanceStore();
 
@@ -2382,8 +3700,245 @@ app.delete('/api/data/debts/:id', checkCsrf, (req, res) => {
     },
     { requireKhusus }
   );
-  res.json({ ok: true, deletedTxIds });
+  broadcastLiveEvent(
+    'trash:updated',
+    {
+      trashId,
+      actorId: user.id,
+      actorName: user.displayName,
+      updatedAt: financeStore.updatedAt,
+    },
+    { requireKhusus }
+  );
+  res.json({ ok: true, deletedTxIds, trashId });
 });
+
+app.get('/api/data/trash', (req, res) => {
+  const user = requireApprovedSession(req, res);
+  if (!user) return;
+  purgeExpiredTrashItems(false);
+  const canSeeKhusus = canUserAccessRoute(user, 'khusus');
+  const items = Object.values(financeStore.trashItems)
+    .filter((item) => {
+      if (!canSeeKhusus) {
+        if (item.sourceMenu === 'khusus') return false;
+        const snap = item.snapshot as Record<string, unknown> | undefined;
+        if (item.entityType === 'debt' && snap?.scope === 'khusus') return false;
+        if (String(item.entityId || '').startsWith('monthly_dir_')) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => Number(b.deletedAtMs || 0) - Number(a.deletedAtMs || 0));
+  res.json({ items, updatedAt: financeStore.updatedAt });
+});
+
+app.post('/api/data/trash/:id/restore', checkCsrf, (req, res) => {
+  const user = requireApprovedSession(req, res);
+  if (!user) return;
+  const trashId = req.params.id;
+  const item = financeStore.trashItems[trashId];
+  if (!item) {
+    res.status(404).json({ error: 'Data riwayat hapus tidak ditemukan.' });
+    return;
+  }
+  if (item.restoredAtMs) {
+    res.status(409).json({ error: 'Data ini sudah pernah dipulihkan sebelumnya.' });
+    return;
+  }
+  const snap = (item.snapshot || {}) as Record<string, unknown>;
+  const isKhusus =
+    item.sourceMenu === 'khusus' ||
+    (item.entityType === 'debt' && snap.scope === 'khusus') ||
+    String(item.entityId || '').startsWith('monthly_dir_');
+  if (isKhusus && !canUserAccessRoute(user, 'khusus')) {
+    res.status(403).json({ error: 'Anda tidak memiliki akses untuk memulihkan data Keuangan Khusus.' });
+    return;
+  }
+
+  const tzMeta = getRequestTzMeta(req);
+  const nowMs = Date.now();
+  const restoreAudit = {
+    restoredBy: user.id,
+    restoredByName: user.displayName,
+    restoredAtMs: nowMs,
+    restoredTz: tzMeta.updatedTz,
+    restoredTzId: tzMeta.updatedTzId,
+  };
+
+  if (item.entityType === 'debt') {
+    const debtId = String(item.entityId || snap.id || '');
+    if (!debtId) {
+      res.status(400).json({ error: 'ID data utang tidak valid.' });
+      return;
+    }
+    const restoredDebt: Record<string, unknown> = {
+      ...snap,
+      ...restoreAudit,
+    };
+    financeStore.debts[debtId] = restoredDebt;
+    const related = Array.isArray(item.relatedSnapshots)
+      ? (item.relatedSnapshots as Record<string, unknown>[])
+      : [];
+    const restoredTxs: Record<string, unknown>[] = [];
+    for (const rSnap of related) {
+      const rId = String(rSnap.id || '');
+      if (!rId) continue;
+      const restoredTx: Record<string, unknown> = {
+        ...rSnap,
+        ...restoreAudit,
+      };
+      financeStore.transactions[rId] = restoredTx;
+      restoredTxs.push(restoredTx);
+    }
+    Object.assign(item, restoreAudit);
+    saveFinanceStore();
+
+    for (const rTx of restoredTxs) {
+      broadcastLiveEvent(
+        'tx:created',
+        {
+          transaction: rTx,
+          actorId: user.id,
+          actorName: user.displayName,
+          updatedAt: financeStore.updatedAt,
+        },
+        { requireKhusus: isKhusus }
+      );
+    }
+    broadcastLiveEvent(
+      'debt:created',
+      {
+        debt: restoredDebt,
+        actorId: user.id,
+        actorName: user.displayName,
+        updatedAt: financeStore.updatedAt,
+      },
+      { requireKhusus: isKhusus }
+    );
+    broadcastLiveEvent(
+      'trash:updated',
+      {
+        trashId,
+        actorId: user.id,
+        actorName: user.displayName,
+        updatedAt: financeStore.updatedAt,
+      },
+      { requireKhusus: isKhusus }
+    );
+    res.json({ ok: true, item, restoredDebt, restoredTxs });
+    return;
+  }
+
+  const txId = String(item.entityId || snap.id || '');
+  if (!txId) {
+    res.status(400).json({ error: 'ID transaksi tidak valid.' });
+    return;
+  }
+  const restoredTx: Record<string, unknown> = {
+    ...snap,
+    ...restoreAudit,
+  };
+  financeStore.transactions[txId] = restoredTx;
+  Object.assign(item, restoreAudit);
+  saveFinanceStore();
+
+  broadcastLiveEvent(
+    'tx:created',
+    {
+      transaction: restoredTx,
+      actorId: user.id,
+      actorName: user.displayName,
+      updatedAt: financeStore.updatedAt,
+    },
+    { requireKhusus: isKhusus }
+  );
+  broadcastLiveEvent(
+    'trash:updated',
+    {
+      trashId,
+      actorId: user.id,
+      actorName: user.displayName,
+      updatedAt: financeStore.updatedAt,
+    },
+    { requireKhusus: isKhusus }
+  );
+  if (
+    (isServerCorporateShipmentTx(restoredTx) || isServerCodShipmentTx(restoredTx)) &&
+    typeof restoredTx.date === 'string'
+  ) {
+    syncCorporateToDailyNote(restoredTx.date, user, tzMeta, true);
+  }
+  res.json({ ok: true, item, restoredTx });
+});
+
+app.delete('/api/data/trash/:id', checkCsrf, (req, res) => {
+  const user = requireApprovedSession(req, res);
+  if (!user) return;
+  if (user.role !== 'direktur' && user.role !== 'admin') {
+    res.status(403).json({ error: 'Hanya Direktur atau Admin yang dapat menghapus permanen riwayat hapus.' });
+    return;
+  }
+  const trashId = req.params.id;
+  if (financeStore.trashItems[trashId]) {
+    delete financeStore.trashItems[trashId];
+    saveFinanceStore();
+    broadcastLiveEvent('trash:updated', {
+      trashId,
+      actorId: user.id,
+      actorName: user.displayName,
+      updatedAt: financeStore.updatedAt,
+    });
+  }
+  res.json({ ok: true });
+});
+
+app.post('/api/data/trash/empty', checkCsrf, (req, res) => {
+  const user = requireApprovedSession(req, res);
+  if (!user) return;
+  if (user.role !== 'direktur' && user.role !== 'admin') {
+    res.status(403).json({ error: 'Hanya Direktur atau Admin yang dapat mengosongkan tempat sampah.' });
+    return;
+  }
+  let removed = 0;
+  for (const [id, item] of Object.entries(financeStore.trashItems)) {
+    if (!item.restoredAtMs) {
+      delete financeStore.trashItems[id];
+      removed += 1;
+    }
+  }
+  if (removed > 0) {
+    saveFinanceStore();
+    broadcastLiveEvent('trash:updated', {
+      actorId: user.id,
+      actorName: user.displayName,
+      updatedAt: financeStore.updatedAt,
+    });
+  }
+  res.json({ ok: true, removed });
+});
+
+// Export full backup (Direktur / Admin only)
+app.get('/api/data/backup/export', (req, res) => {
+  const user = requireApprovedSession(req, res);
+  if (!user) return;
+  if (user.role !== 'direktur' && user.role !== 'admin') {
+    res.status(403).json({ error: 'Hanya Direktur atau Admin yang dapat mengunduh cadangan data.' });
+    return;
+  }
+  purgeExpiredTrashItems(false);
+  res.json({
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    exportedBy: user.displayName,
+    accounts,
+    financeStore,
+  });
+});
+
+// Periodically auto-purge expired trash entries (> 5 days)
+setInterval(() => {
+  purgeExpiredTrashItems(true);
+}, 30 * 60 * 1000).unref();
 
 // Mount Vite in dev, serve dist in prod
 async function start() {

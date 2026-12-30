@@ -15,9 +15,13 @@ import {
   ChevronUp,
   CalendarRange,
   Info,
+  Download,
+  Loader2,
 } from 'lucide-react';
+import { KpiCard } from './KpiCard';
 import { UserAvatarChip } from './UserAvatarChip';
 import { RupiahCell } from './RupiahCell';
+import { MarqueeText } from './MarqueeText';
 import {
   DEFAULT_BRANCH,
   MONTH_NAMES_ID,
@@ -33,9 +37,11 @@ import type { AddDebtPaymentPayload } from '../lib/serverSync';
 import {
   formatDateID,
   formatDateTimeWithTzID,
+  formatRestoredBadgeID,
   formatRupiah,
   getTodayISO,
 } from '../lib/formatters';
+import { downloadDebtReportAsJpg } from '../lib/summaryReportJpg';
 
 type DebtPeriodFilter = 'all' | 'range' | 'month';
 
@@ -112,6 +118,7 @@ export function UtangView({
   // Inline payment history drawer state
   const [historyDebtId, setHistoryDebtId] = useState<string | null>(null);
   const [confirmDeletePaymentKey, setConfirmDeletePaymentKey] = useState<string | null>(null);
+  const [exportingJpg, setExportingJpg] = useState(false);
 
   const yearOptions = useMemo(() => {
     const currentYear = todayYear || new Date().getFullYear();
@@ -136,7 +143,7 @@ export function UtangView({
   }, [rangeStart, rangeEnd, todayISO]);
 
   const activePeriodLabel = useMemo(() => {
-    if (filterMode === 'all') return 'Keseluruhan (lintas hari & tahun)';
+    if (filterMode === 'all') return 'Keseluruhan';
     if (filterMode === 'range') {
       return `${formatDateID(effectiveRange.start)} s/d ${formatDateID(effectiveRange.end)}`;
     }
@@ -209,6 +216,78 @@ export function UtangView({
       overallUnpaid,
     };
   }, [debts, dailyDebts, khususDebts, canAccessKhusus]);
+
+  const handleExportJPG = async () => {
+    setExportingJpg(true);
+    try {
+      const visible = [...dailyDebts, ...(canAccessKhusus ? khususDebts : [])].sort(
+        (a, b) => b.borrowDate.localeCompare(a.borrowDate) || b.createdAtMs - a.createdAtMs
+      );
+      let latestMs = 0;
+      let latestLabel = '';
+      let latestBy = '';
+      for (const d of visible) {
+        const ms = Number(d.updatedAtMs || d.createdAtMs || 0);
+        if (ms > latestMs) {
+          latestMs = ms;
+          latestLabel = formatDateTimeWithTzID(ms, d.updatedTzId, d.updatedTz);
+          latestBy = d.updatedByName || d.createdByName || '';
+        }
+      }
+      const rows = visible.map((d) => {
+        const paidAmount = getDebtPaidAmount(d);
+        const remainingAmount = getDebtRemainingAmount(d);
+        const statusLabel: 'Lunas' | 'Cicilan' | 'Belum Terbayar' =
+          remainingAmount === 0
+            ? 'Lunas'
+            : paidAmount > 0
+              ? 'Cicilan'
+              : 'Belum Terbayar';
+        const updMs = Number(d.updatedAtMs || d.createdAtMs || 0);
+        return {
+          scope: (d.scope === 'khusus' ? 'Khusus' : 'Harian') as 'Harian' | 'Khusus',
+          borrowDate: formatDateID(d.borrowDate),
+          lenderName: d.lenderName,
+          notes: d.notes || undefined,
+          paymentMethod: d.paymentMethod,
+          originalAmount: d.amount,
+          paidAmount,
+          remainingAmount,
+          statusLabel,
+          updatedLabel: updMs ? formatDateTimeWithTzID(updMs, d.updatedTzId, d.updatedTz) : '',
+          updatedBy: d.updatedByName || d.createdByName || '',
+          restoredLabel: d.restoredAtMs ? formatRestoredBadgeID(d) || undefined : undefined,
+        };
+      });
+      const safePeriod = activePeriodLabel
+        .replace(/[^a-zA-Z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .toUpperCase();
+      await downloadDebtReportAsJpg({
+        fileName: `UTANG_${safePeriod || 'SEMUA'}_${todayISO}.jpg`,
+        periodLabel: activePeriodLabel,
+        dailyUnpaid: stats.dailyUnpaid,
+        dailyCount: stats.dailyUnpaidCount,
+        khususUnpaid: stats.khususUnpaid,
+        khususCount: stats.khususUnpaidCount,
+        showKhusus: canAccessKhusus,
+        totalUnpaid: stats.totalUnpaid,
+        totalPaid: stats.totalPaid,
+        rows,
+        latestUpdateLabel: latestLabel,
+        latestUpdatedBy: latestBy,
+        themeDateISO: todayISO,
+      });
+    } catch (err) {
+      setTableFeedback({
+        scope: 'daily',
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Gagal mengunduh gambar JPG.',
+      });
+    } finally {
+      setExportingJpg(false);
+    }
+  };
 
   const openPayForm = (debt: DebtRecord) => {
     if (payDebtId === debt.id) {
@@ -334,7 +413,7 @@ export function UtangView({
       setTableFeedback({
         scope: debt.scope,
         type: 'success',
-        message: `Sisa utang ${formatRupiah(remaining)} ke ${debt.lenderName} dilunasi via ${settleMethod} & saldo otomatis terpotong.`,
+        message: `Sisa utang ${formatRupiah(remaining)} ke ${debt.lenderName} dilunasi via ${settleMethod} & saldo terpotong.`,
       });
     } catch (err) {
       setSettleError(err instanceof Error ? err.message : 'Gagal melunasi utang.');
@@ -480,7 +559,7 @@ export function UtangView({
               <th className="text-left px-3 py-2.5 w-[112px] border-r border-white/15">Tgl Pinjam</th>
               <th className="text-left px-3 py-2.5 border-r border-white/15">Nama / Sumber Pinjaman</th>
               <th className="text-left px-3 py-2.5 w-[118px] border-r border-white/15">Metode Awal</th>
-              <th className="text-right px-3 py-2.5 w-[170px] border-r border-white/15">Pinjaman / Sisa (Rp)</th>
+              <th className="text-right px-3 py-2.5 w-[170px] border-r border-white/15">Pinjaman / Sisa</th>
               <th className="text-center px-3 py-2.5 w-[144px] border-r border-white/15">Status</th>
               <th className="text-left px-3 py-2.5 w-[164px] border-r border-white/15">Diperbarui</th>
               <th className="text-center px-2.5 py-2.5 w-[186px] no-print">Aksi</th>
@@ -619,6 +698,14 @@ export function UtangView({
                           debt.updatedTz
                         )}
                       </div>
+                      {(() => {
+                        const restoredLabel = formatRestoredBadgeID(debt);
+                        return restoredLabel ? (
+                          <div className="text-[9.5px] font-medium text-emerald-700 leading-tight mt-0.5" title={restoredLabel}>
+                            {restoredLabel}
+                          </div>
+                        ) : null;
+                      })()}
                     </td>
                     <td className="px-2.5 py-2.5 text-center no-print align-top">
                       <div className="flex flex-wrap items-center justify-center gap-1">
@@ -844,7 +931,9 @@ export function UtangView({
                                 onChange={(e) => setPayMethod(e.target.value)}
                                 className="w-full px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 bg-white focus:border-[#0040C0] focus:outline-none cursor-pointer"
                               >
-                                {PAYMENT_METHODS.filter((m) => m !== 'Tempo Korporat').map((pm) => (
+                                {PAYMENT_METHODS.filter(
+                                  (m) => m !== 'Tempo Korporat' && m !== 'COD (Bayar di Tujuan)'
+                                ).map((pm) => (
                                   <option key={pm} value={pm}>
                                     {pm}
                                   </option>
@@ -874,7 +963,7 @@ export function UtangView({
 
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <p className="text-[10px] text-slate-500">
-                              Otomatis tercatat sebagai <strong>Pembayaran Utang</strong> pada
+                              Tercatat sebagai <strong>Pembayaran Utang</strong> pada
                               tanggal bayar &amp; memotong saldo <strong>{payMethod}</strong>.
                             </p>
                             <div className="flex items-center gap-2">
@@ -919,7 +1008,7 @@ export function UtangView({
                                 <strong className="font-mono tabular-nums">
                                   {formatRupiah(remaining)}
                                 </strong>
-                                . Saldo metode terpilih akan otomatis terpotong.
+                                . Saldo metode terpilih akan terpotong.
                               </p>
                             </div>
                           </div>
@@ -1027,7 +1116,7 @@ export function UtangView({
                                   <th className="text-left px-3 py-1.5 w-[90px]">Tahap</th>
                                   <th className="text-left px-3 py-1.5 w-[112px]">Tgl Bayar</th>
                                   <th className="text-left px-3 py-1.5 w-[124px]">Metode</th>
-                                  <th className="text-right px-3 py-1.5 w-[130px]">Nominal (Rp)</th>
+                                  <th className="text-right px-3 py-1.5 w-[130px]">Nominal</th>
                                   <th className="text-left px-3 py-1.5">Catatan</th>
                                   <th className="text-left px-3 py-1.5 w-[160px]">Dicatat Oleh</th>
                                   <th className="text-center px-2.5 py-1.5 w-[96px]">Aksi</th>
@@ -1061,8 +1150,8 @@ export function UtangView({
                                         {p.notes || '-'}
                                       </td>
                                       <td className="px-3 py-2 text-slate-600">
-                                        <div className="font-medium text-slate-700 truncate">
-                                          {p.createdByName || '-'}
+                                        <div className="font-medium text-slate-700">
+                                          <MarqueeText>{p.createdByName || '-'}</MarqueeText>
                                         </div>
                                         <div className="text-[10px] text-slate-400 tabular-nums">
                                           {formatDateTimeWithTzID(
@@ -1167,77 +1256,78 @@ export function UtangView({
             Catatan Pinjam Uang &amp; Utang
           </h2>
           <p className="text-xs text-slate-500">
-            Saldo utang tetap tersimpan lintas hari &amp; tahun sampai lunas. Pembayaran bisa
+            Saldo utang tetap tersimpan sampai lunas. Pembayaran bisa
             dilakukan bertahap/<strong>cicilan</strong> dari pemasukan hari berikutnya; saat
-            pinjaman dicatat saldo bertambah, dan setiap cicilan otomatis memotong saldo pada
+            pinjaman dicatat saldo bertambah, dan setiap cicilan memotong saldo pada
             tanggal bayar.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => window.print()}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 cursor-pointer shrink-0 self-start lg:self-auto no-print"
-        >
-          <Printer className="w-3.5 h-3.5" />
-          Cetak
-        </button>
+        <div className="flex items-center gap-2 shrink-0 self-start lg:self-auto no-print">
+          <button
+            type="button"
+            disabled={exportingJpg}
+            onClick={() => void handleExportJPG()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
+          >
+            {exportingJpg ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Download className="w-3.5 h-3.5" />
+            )}
+            Unduh JPG
+          </button>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            Cetak
+          </button>
+        </div>
       </div>
 
-      {/* 4 KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <div className="bg-white border border-amber-200 rounded-xl px-4 py-3.5">
-          <p className="text-[11px] font-medium text-amber-800">Utang Harian Belum Dibayar</p>
-          <p className="text-lg font-bold font-mono tabular-nums text-[#DC2626] mt-1">
-            {formatRupiah(stats.dailyUnpaid)}
-          </p>
-          <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-            {stats.dailyUnpaidCount} pinjaman aktif
-            {stats.dailyPartialCount > 0 ? ` · ${stats.dailyPartialCount} dicicil` : ''}
-          </p>
-        </div>
-
-        <div className="bg-white border border-indigo-200 rounded-xl px-4 py-3.5">
-          <p className="text-[11px] font-medium text-indigo-800">Utang Khusus Belum Dibayar</p>
-          {canAccessKhusus ? (
-            <>
-              <p className="text-lg font-bold font-mono tabular-nums text-[#DC2626] mt-1">
-                {formatRupiah(stats.khususUnpaid)}
-              </p>
-              <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-                {stats.khususUnpaidCount} pinjaman aktif
-                {stats.khususPartialCount > 0 ? ` · ${stats.khususPartialCount} dicicil` : ''}
-              </p>
-            </>
-          ) : (
-            <div className="mt-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-400">
-              <Lock className="w-3.5 h-3.5" />
-              Perlu Izin Akses Khusus
-            </div>
-          )}
-        </div>
-
-        <div className="bg-white border border-red-200 rounded-xl px-4 py-3.5">
-          <p className="text-[11px] font-medium text-red-800">Total Sisa Utang</p>
-          <p className="text-lg font-bold font-mono tabular-nums text-[#DC2626] mt-1">
-            {formatRupiah(stats.totalUnpaid)}
-          </p>
-          <p className="text-[11px] text-slate-500 mt-0.5 truncate">
-            {filterMode === 'all'
-              ? 'Akumulasi lintas hari & tahun'
-              : `Total semua periode: ${formatRupiah(stats.overallUnpaid)}`}
-          </p>
-        </div>
-
-        <div className="bg-white border border-emerald-200 rounded-xl px-4 py-3.5">
-          <p className="text-[11px] font-medium text-emerald-800">Total Sudah Dibayar</p>
-          <p className="text-lg font-bold font-mono tabular-nums text-emerald-700 mt-1">
-            {formatRupiah(stats.totalPaid)}
-          </p>
-          <p className="text-[11px] text-slate-500 mt-0.5 truncate">
-            {filterMode === 'all' ? 'Termasuk cicilan & pelunasan' : activePeriodLabel}
-          </p>
-        </div>
+      {/* 3 KPI Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+        <KpiCard
+          tone={stats.dailyUnpaid > 0 ? 'amber' : 'slate'}
+          label="Utang Harian Belum Dibayar"
+          value={formatRupiah(stats.dailyUnpaid)}
+          sub={`${stats.dailyUnpaidCount} pinjaman aktif${
+            stats.dailyPartialCount > 0 ? ` · ${stats.dailyPartialCount} dicicil` : ''
+          }`}
+        />
+        <KpiCard
+          tone={canAccessKhusus ? 'indigo' : 'slate'}
+          label="Utang Khusus Belum Dibayar"
+          value={canAccessKhusus ? formatRupiah(stats.khususUnpaid) : undefined}
+          valueContent={
+            !canAccessKhusus ? (
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500">
+                <Lock className="w-3.5 h-3.5" />
+                Perlu Izin Akses Khusus
+              </div>
+            ) : undefined
+          }
+          sub={
+            canAccessKhusus
+              ? `${stats.khususUnpaidCount} pinjaman aktif${
+                  stats.khususPartialCount > 0 ? ` · ${stats.khususPartialCount} dicicil` : ''
+                }`
+              : undefined
+          }
+        />
+        <KpiCard
+          tone={stats.totalUnpaid > 0 ? 'rose' : 'slate'}
+          label="Total Sisa Utang"
+          value={formatRupiah(stats.totalUnpaid)}
+          sub={
+            filterMode === 'all'
+              ? 'Akumulasi'
+              : `Total semua periode: ${formatRupiah(stats.overallUnpaid)}`
+          }
+        />
       </div>
 
       {/* Period Filter Bar */}

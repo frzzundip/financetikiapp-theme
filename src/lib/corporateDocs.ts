@@ -1372,7 +1372,7 @@ export async function downloadInvoiceAttachmentXlsx(
         cell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
       } else if (colIdx === 8 || colIdx === 9) {
         cell.alignment = { horizontal: 'center', vertical: 'middle' };
-        cell.numFmt = colIdx === 9 ? '0.##' : '0';
+        cell.numFmt = '0';
       } else {
         cell.alignment = { horizontal: 'right', vertical: 'middle' };
         cell.numFmt = '#,##0';
@@ -1405,7 +1405,7 @@ export async function downloadInvoiceAttachmentXlsx(
 
   const sumSpecs: Array<{ col: number; letter: string; fmt: string; align: 'center' | 'right' }> = [
     { col: 9, letter: 'I', fmt: '0', align: 'center' },
-    { col: 10, letter: 'J', fmt: '0.##', align: 'center' },
+    { col: 10, letter: 'J', fmt: '0', align: 'center' },
     { col: 11, letter: 'K', fmt: '#,##0', align: 'right' },
     { col: 12, letter: 'L', fmt: '#,##0', align: 'right' },
     { col: 13, letter: 'M', fmt: '#,##0', align: 'right' },

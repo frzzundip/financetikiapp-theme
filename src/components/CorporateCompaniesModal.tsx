@@ -5,6 +5,8 @@ import type { CorporateCompanyPayload } from '../lib/firestoreService';
 import { getActiveHolidayTheme } from '../lib/holidayTheme';
 import { getHolidayTitleFontClass } from '../lib/mascotAssets';
 import { TikiMascotSvg } from './TikiMascotSvg';
+import { MarqueeText } from './MarqueeText';
+import { AppModal } from './AppModal';
 
 interface CorporateCompaniesModalProps {
   open: boolean;
@@ -136,9 +138,9 @@ export function CorporateCompaniesModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[2px] flex items-center justify-center p-4 no-print">
+    <AppModal onClose={onClose} className="no-print">
       <div
-        className={`tiki-enter-corporate bg-white rounded-2xl border border-slate-200/80 shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden ${holidayTheme.loginCardBorderClass}`}
+        className={`bg-white rounded-2xl border border-slate-200/80 shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden ${holidayTheme.loginCardBorderClass}`}
       >
         <div
           className="h-1.5 w-full shrink-0"
@@ -156,15 +158,15 @@ export function CorporateCompaniesModal({
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <h3 className={`text-base font-bold truncate ${titleFontClass}`}>
-                  Daftar &amp; Registrasi Perusahaan Corporate
+                <h3 className={`text-base font-bold min-w-0 ${titleFontClass}`}>
+                  <MarqueeText>Daftar &amp; Registrasi Perusahaan Corporate</MarqueeText>
                 </h3>
                 <span className={`hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold ${holidayTheme.badgeClass}`}>
                   {holidayTheme.sidebarChip}
                 </span>
               </div>
-              <p className={`text-[11px] truncate ${holidayTheme.subtitleClass}`}>
-                Data ini digunakan otomatis pada pilihan input harian, Surat Tagihan &amp; Invoice
+              <p className={`text-[11px] ${holidayTheme.subtitleClass}`}>
+                <MarqueeText>Data ini digunakan pada pilihan input harian, Surat Tagihan &amp; Invoice</MarqueeText>
               </p>
             </div>
           </div>
@@ -450,6 +452,6 @@ export function CorporateCompaniesModal({
           </button>
         </div>
       </div>
-    </div>
+    </AppModal>
   );
 }
